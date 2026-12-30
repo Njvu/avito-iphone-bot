@@ -441,7 +441,7 @@ def test_no_requests_while_the_bot_is_paused(tmp_path):
     assert seen == [(drops.DROP_IDLE_SEC, 0), (drops.DROP_IDLE_SEC, 0)] and m.avito.calls == [(None, 1)]
 
 
-@pytest.mark.parametrize("hold", ["paused", "held", "block", "unblocking", "captcha", "full_pause", "proxy", "rotation"])
+@pytest.mark.parametrize("hold", ["paused", "block", "unblocking", "captcha", "full_pause", "proxy", "rotation"])
 def test_scanner_waits_during_pauses_blocks_ip_changes_and_captcha(tmp_path, monkeypatch, hold):
     monkeypatch.setattr(settings, "block_slowdown_min", 5)
     d, m = scanner(tmp_path, DROPS)
@@ -450,8 +450,6 @@ def test_scanner_waits_during_pauses_blocks_ip_changes_and_captcha(tmp_path, mon
         assert not d.busy()
         if hold == "paused":
             m.store.set_state("paused", "1")
-        elif hold == "held":
-            m.held_until = time.monotonic() + 60
         elif hold == "block":
             m.last_block = time.monotonic()
         elif hold == "unblocking":

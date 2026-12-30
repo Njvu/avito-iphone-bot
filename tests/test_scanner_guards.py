@@ -462,24 +462,6 @@ def watched_dog(tmp_path, monkeypatch, monitor, store):
     return dog, restarts
 
 
-def test_watchdog_leaves_the_bot_alone_while_an_owner_scan_holds_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "admin_ids", {7})
-    bot = Bot()
-    m = make_monitor(tmp_path, bot=bot)
-    dog, restarts = watched_dog(tmp_path, monkeypatch, m, m.store)
-    now = datetime.now()
-    m.held_until = time.monotonic() + 3600
-    m.status["last_check"] = now - timedelta(minutes=65)
-    for minutes in (0, 30, 55):
-        asyncio.run(dog.tick(now + timedelta(minutes=minutes)))
-    assert not restarts and not bot.sent
-    m.held_until = 0.0
-    asyncio.run(dog.tick(now + timedelta(minutes=60)))
-    assert not restarts
-    asyncio.run(dog.tick(now + timedelta(minutes=116)))
-    assert restarts == [1]
-
-
 def test_watchdog_counts_the_stuck_time_from_the_end_of_a_block_pause(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "captcha_wait_min", 10)
     now = datetime.now()
@@ -766,8 +748,8 @@ def test_health_names_what_the_bot_is_really_doing(monkeypatch):
     now = datetime.now()
     fresh = {"last_check": now - timedelta(seconds=5)}
 
-    def state(status, paused=False, browser=None, held=False, started=now - timedelta(hours=1)):
-        return wd.health(status, now, paused, browser, held, started)
+    def state(status, paused=False, browser=None, started=now - timedelta(hours=1)):
+        return wd.health(status, now, paused, browser, started)
 
     assert state(fresh) == ("ok", "🟢 Мониторинг работает")
     assert state(fresh, paused=True) == ("paused", "⏸ На паузе")
@@ -779,7 +761,6 @@ def test_health_names_what_the_bot_is_really_doing(monkeypatch):
     pause = now + timedelta(minutes=12)
     assert state({**fresh, "pause_until": pause.timestamp()}) == ("blocked", f"⏳ Авито блокирует все IP, пауза до {pause:%H:%M}")
     assert state({**fresh, "pause_until": (now - timedelta(minutes=1)).timestamp()})[0] == "ok"
-    assert state(fresh, held=True) == ("held", "🧪 Идёт тест владельца, поиск ждёт")
     assert state({"last_check": now - timedelta(minutes=20)}) == ("late", "⚠️ Нет проверок 20 мин")
     assert state({"last_check": now - timedelta(minutes=9)})[0] == "ok"
     expired = {"last_check": now - timedelta(minutes=20), "captcha_wait": True, "captcha_since": now - timedelta(minutes=20)}

@@ -318,7 +318,7 @@ class UserFeed:
         m = self.monitor
         read_at = time.time()
         pending = self.users.check_pending(card.id)
-        self.users.remember_offer(card.id, early.seller, card.seller or "", card.url)
+        self.users.remember_offer(card.id, early.seller, card.seller or "", card.url, card.title)
         event = {"read_at": read_at, "dropped_from": early.dropped_from, "was": early.was, "ordinary": ordinary}
         self.users.save_check(card.id, region, json.dumps(asdict(card) | event, ensure_ascii=False), 0,
                               read_at + RECHECK_DELAYS[0])
@@ -487,7 +487,7 @@ class UserFeed:
                    or is_shop_text(full) or m.store.is_shop(seller_url) or self.users.seller_is_company(key))
         if item.seller_label:
             self.users.remember_seller(key, company)
-        self.users.remember_offer(card.id, key, seller or "", card.url)
+        self.users.remember_offer(card.id, key, seller or "", card.url, card.title)
         offer = self.make_offer(card, phone, market, full, condition, company, key)
         offer.dropped_from, offer.was = dropped_from, was
         offer.age_sec = self.seen_age(card, item.posted, read_at, page_at)

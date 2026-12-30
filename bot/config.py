@@ -51,12 +51,6 @@ class Settings:
     admin_ids: set[int] = field(default_factory=lambda: {
         int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x
     })
-    developer_ids: set[int] = field(default_factory=lambda: {
-        int(x) for x in os.getenv("DEVELOPER_IDS", "").replace(" ", "").split(",") if x
-    })
-    partner_ids: set[int] = field(default_factory=lambda: {
-        int(x) for x in (os.getenv("PARTNER_IDS") or "1000000002").replace(" ", "").split(",") if x
-    })
 
     check_interval_min: int = max(3, _int("CHECK_INTERVAL_MIN", 3))
     check_interval_max: int = max(3, _int("CHECK_INTERVAL_MAX", 5))
@@ -103,8 +97,6 @@ class Settings:
     remote_host: str = os.getenv("REMOTE_HOST", "127.0.0.1")
     remote_port: int = _int("REMOTE_PORT", 8080)
     public_url: str = os.getenv("PUBLIC_URL", "").strip()
-    tunnel: str = os.getenv("TUNNEL", "").strip().lower()
-    cloudflared_path: str = os.getenv("CLOUDFLARED_PATH", "").strip() or str(ROOT / "tools" / "cloudflared.exe")
     bootstrap_pages: int = _int("BOOTSTRAP_PAGES", 5)
     headless: bool = _bool("HEADLESS", True)
     light_pages: bool = _bool("LIGHT_PAGES", False)
@@ -120,8 +112,6 @@ class Settings:
     lead_single: bool = _bool("LEAD_SINGLE", False)
     lead_prefer: int = _int("LEAD_PREFER", 0)
     separate_accounts: bool = _bool("SEPARATE_ACCOUNTS", False)
-    mobile_probe_min: float = _float("MOBILE_PROBE_MIN", 0)
-    mobile_probe_sec: float = _float("MOBILE_PROBE_SEC", 10)
     cities_off: frozenset[str] = field(default_factory=lambda: frozenset(
         x.strip() for x in os.getenv("CITIES_OFF", "").split(",") if x.strip()))
     pace_adapt: bool = _bool("PACE_ADAPT", True)
@@ -164,14 +154,6 @@ class Settings:
 
     db_path: Path = ROOT / os.getenv("DB_PATH", "data/bot.sqlite3")
 
-    payment_token: str = os.getenv("PAYMENT_PROVIDER_TOKEN", "").strip()
-    payment_currency: str = os.getenv("PAYMENT_CURRENCY", "RUB").strip().upper()
-    offer_url: str = os.getenv("OFFER_URL", "").strip()
-    seller_name: str = os.getenv("SELLER_NAME", "").strip()
-    seller_inn: str = os.getenv("SELLER_INN", "").strip()
-    contact_email: str = os.getenv("CONTACT_EMAIL", "").strip()
-    seller_phone: str = os.getenv("SELLER_PHONE", "").strip()
-    seller_city: str = os.getenv("SELLER_CITY", "").strip()
     webapp_url: str = os.getenv("WEBAPP_URL", "").strip()
 
 

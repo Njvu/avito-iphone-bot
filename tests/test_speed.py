@@ -13,7 +13,7 @@ import bot.watchdog as wd
 from bot.config import settings
 from bot.parser import Card
 from test_json_pacing import ITEM, _monitor, _search_html
-from test_lanes import Browser, Stop, cities, lanes, second
+from test_lanes import Browser, Stop, cities, lanes, second  # noqa: F401
 
 FIX = Path(__file__).parent / "fixtures"
 HEAD = "<!DOCTYPE html><html lang='ru'><head><title>Авито — Объявления на сайте Авито</title></head></html>"

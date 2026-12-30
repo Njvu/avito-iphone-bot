@@ -11,17 +11,17 @@ from types import SimpleNamespace
 import pytest
 
 import bot.__main__ as ui
+import bot.drops as drops
 import bot.feed as feed
 import bot.monitor as mon
 from bot.avito import Avito, launch_context
-from bot.billing import Billing
 from bot.config import ROOT, settings
 from bot.db import Store
 from bot.drops import PriceDrops
 from bot.feed import UserFeed
 from bot.parser import Card
 from bot.users import Users
-from test_city_scan import searcher
+from test_city_scan import ADMINS, searcher
 from test_own_proxies import Links
 
 P1, P2 = "http://u1:secret1@lte.example:9001", "http://u2:secret2@lte.example:9002"
@@ -105,6 +105,7 @@ def lanes(monkeypatch, tmp_path):
         await REAL_SLEEP(0)
 
     monkeypatch.setattr(mon, "time", SimpleNamespace(monotonic=lambda: state.clock, time=time.time))
+    monkeypatch.setattr(drops, "time", SimpleNamespace(monotonic=lambda: state.clock, time=time.time))
     monkeypatch.setattr(mon.asyncio, "sleep", sleep)
     monkeypatch.setattr(mon.httpx, "AsyncClient", state.links)
     monkeypatch.setattr(mon, "is_night", lambda: False)
@@ -116,10 +117,9 @@ def lanes(monkeypatch, tmp_path):
                         ("instant_below_min", False)):
         monkeypatch.setattr(settings, name, value)
     store = Store(tmp_path / "t.sqlite")
-    Billing(store.db)
     state.users, state.bot, state.one = Users(store.db), Bot(), Browser(P1)
     state.m = mon.Monitor(state.bot, store, state.one)
-    state.m.feed = UserFeed(state.m, state.users, None, lambda: {OWNER})
+    state.m.feed = UserFeed(state.m, state.users, None, lambda: ADMINS)
     monkeypatch.setattr(state.m, "lane_browser", Browser)
     return state
 
@@ -168,7 +168,7 @@ def test_two_lanes_share_one_city_then_split_two_cities_and_follow_changes(lanes
     lane = second(lanes)
     with caplog.at_level(logging.INFO, logger="bot.monitor"):
         assert m.lane_cities(m.main) == ["krasnodar"] and m.lane_cities(lane) == ["krasnodar"]
-        searcher(lanes.users, 3, "moskva")
+        searcher(lanes.users, 5, "moskva")
         m.scanned_at = float("-inf")
         assert m.lane_cities(m.main) == ["krasnodar"] and m.lane_cities(lane) == ["moskva"]
         assert m.lane_cities(m.main) == ["krasnodar"]
@@ -433,16 +433,17 @@ def test_block_in_lane_one_hands_its_cities_to_lane_two_and_takes_them_back(lane
     m, links = lanes.m, lanes.links
     lane = second(lanes)
     cities(lanes, "moskva")
-    drops = PriceDrops(m, m.feed)
+    scanner = PriceDrops(m, m.feed)
 
     async def run():
         await m.on_blocked(blocked())
-        assert m.main.away and drops.busy() and m.lane_cities(lane) == ["krasnodar", "moskva"]
+        assert m.main.away and scanner.busy() and m.lane_cities(lane) == ["krasnodar", "moskva"]
         assert m.lane_cities(m.main) == []
         await spin()
         assert links.calls == [L1] and m.ready_at[P1] == lanes.clock + 15
         await m.main_back()
-        assert not drops.busy()
+        lanes.clock += settings.block_slowdown_min * 60
+        assert not scanner.busy()
         await m.on_blocked(mon.ProxyDown("прокси не отвечает: net::ERR_TUNNEL_CONNECTION_FAILED"))
         await spin()
         assert m.main.away and m.ready_at[P1] == lanes.clock + mon.LANE_DOWN_SEC

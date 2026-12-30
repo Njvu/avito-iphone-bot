@@ -607,12 +607,12 @@ def test_search_tab_recycling_avoids_the_deep_pass_and_recent_blocks(tmp_path):
 
     async def run():
         now = time.monotonic()
-        m.recycled, m.next_deep, m.last_block = now - mon.RECYCLE_SEC - 1, now + 30, 0
+        m.recycled, m.next_deep, m.last_block = now - mon.RECYCLE_SEC - 1, now + 30, float("-inf")
         m.recycle_tab()
         m.next_deep = now + 300
         m.last_block = now
         m.recycle_tab()
-        m.last_block = 0
+        m.last_block = float("-inf")
         m.recycle_tab()
         m.recycle_tab()
         await asyncio.sleep(0)

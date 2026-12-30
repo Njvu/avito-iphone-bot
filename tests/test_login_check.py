@@ -14,7 +14,7 @@ from bot.config import settings
 from bot.db import Store
 from bot.parser import login_mark
 from bot.remote import RemoteControl
-from test_adminapi import ADMIN, ops, visit  # noqa: F401
+from test_adminapi import ADMIN, ops  # noqa: F401
 from test_avito import FakePage
 from test_webapp import api, head  # noqa: F401
 
@@ -235,10 +235,8 @@ def test_closing_the_remote_page_makes_the_lane_look_at_its_page_again():
 async def test_overview_lists_login_of_each_lane(api, ops, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "admin_ids", {ADMIN})
     client, _, _ = api
-    context, _ = ops
-    await visit(client, ADMIN)
     data = await (await client.get("/api/admin/overview", headers=head(ADMIN))).json()
     assert "accounts" not in data["search"]
-    context.monitor.lanes = [SimpleNamespace(n=1, account=False), SimpleNamespace(n=2, account=None)]
+    ops.monitor.lanes = [SimpleNamespace(n=1, account=False), SimpleNamespace(n=2, account=None)]
     data = await (await client.get("/api/admin/overview", headers=head(ADMIN))).json()
     assert data["search"]["accounts"] == [{"n": 1, "account": False}, {"n": 2, "account": None}]

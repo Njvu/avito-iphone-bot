@@ -9,13 +9,11 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.methods import DeleteMessages
 
 import bot.__main__ as ui
-from bot import admin_groups, admin_ops, adminapi, audit, autodelete, control, userbot
+from bot import admin_ops, autodelete, control, userbot
 from bot.config import settings
 from bot.db import Store
 from bot.monitor import Monitor
-from bot.tickets import Tickets
 from bot.users import Users
-from test_support import ADMIN as DESK, GUEST, HELPER, OWNER as DESK_OWNER, call, desk  # noqa: F401
 from test_webapp import api, head  # noqa: F401
 
 OWNER, ADMIN, USER, GROUP = 10, 30, 50, -1001234567890
@@ -73,8 +71,8 @@ def records(uid):
     return [r[0] for r in autodelete.db.execute("SELECT message_id FROM autodelete_messages WHERE user_id=? ORDER BY message_id", (uid,))]
 
 
-def sweep(bot, moment, gone=None):
-    return asyncio.run(autodelete.sweep(bot, moment, gone))
+def sweep(bot, moment):
+    return asyncio.run(autodelete.sweep(bot, moment))
 
 
 @pytest.fixture
@@ -94,11 +92,9 @@ def bench(tmp_path, monkeypatch):
     for uid in (OWNER, ADMIN, USER):
         users.touch(uid, "Имя", "")
     monkeypatch.setattr(settings, "admin_ids", {OWNER})
-    monkeypatch.setattr(settings, "partner_ids", set())
     monkeypatch.setattr(autodelete, "db", None)
     monkeypatch.setattr(autodelete, "admins", autodelete.admins)
-    monkeypatch.setattr(control, "ctx", SimpleNamespace(store=store, people=users.ids), raising=False)
-    monkeypatch.setattr(admin_groups, "runs", {})
+    monkeypatch.setattr(control, "ctx", SimpleNamespace(store=store), raising=False)
     store.add_admin(ADMIN, "Админ")
     userbot.setup(users, lambda: store.admin_ids(settings.admin_ids))
     yield store
@@ -187,83 +183,6 @@ def test_batches_errors_and_the_47_hour_prune(base, monkeypatch):
     assert sweep(bot, NOW + timedelta(hours=47, minutes=1)) == 0 and records(ADMIN) == [] and bot.deleted == [(ADMIN, [11])]
 
 
-def test_deleted_support_notices_leave_the_support_queue(base):
-    tickets = Tickets(base)
-    autodelete.set_hours(ADMIN, 1)
-    for uid in (ADMIN, USER):
-        tickets.add_notice(uid, 1, NOW)
-    autodelete.note(ADMIN, SimpleNamespace(message_id=1), NOW)
-    assert sweep(Bot(), NOW + timedelta(hours=2), tickets.drop_notices) == 1
-    assert tickets.due_notices(NOW + timedelta(days=1)) == [(USER, 1, NOW.isoformat(timespec="seconds"))]
-
-
-def test_every_admin_notice_sender_records_only_admin_chats(bench, monkeypatch):
-    bot = Bot()
-    autodelete.set_hours(OWNER, 1)
-    autodelete.set_hours(ADMIN, 6)
-    monitor = SimpleNamespace(bot=bot, store=bench)
-
-    async def refresh(models=None):
-        return 7
-
-    monkeypatch.setattr(ui, "monitor", SimpleNamespace(refresh_prices=refresh, refreshing=False), raising=False)
-    monkeypatch.setattr(ui, "store", bench, raising=False)
-
-    async def job():
-        return "итог"
-
-    async def run():
-        await Monitor.notify_admins(monitor, "⚠️ Авито видит IP не из России")
-        await Monitor.notify_owners(monitor, "⚠️ Проверка базы цен")
-        await userbot.notify_admins(bot, "⏰ Доступ закончился", " Продлить: /add_tester 1 30")
-        await audit.deliver(bot, [("ip", "1.2.3.4")], "🚨 Подозрительная активность")
-        assert await control.broadcast(bot, "🛠 Технические работы") == (1, 2)
-        wanted = asyncio.get_running_loop().create_future()
-        wanted.set_result(True)
-        admin_ops.rotation_chats.update({ADMIN})
-        await admin_ops.report_rotation(bot, wanted)
-        admin_groups.launch(Req(bot, OWNER), "race", job, "Гонка", "30 мин", None)
-        await admin_groups.runs["race"].task
-        await ui.run_price_refresh(bot, OWNER)
-        await control.deliver(bot, USER, "🛠 Технические работы")
-
-    asyncio.run(run())
-    assert len(bot.to(OWNER)) == 7 and len(bot.to(ADMIN)) == 4 and bot.to(GROUP) and bot.to(USER)
-    assert records(OWNER) == bot.to(OWNER) and records(ADMIN) == bot.to(ADMIN)
-    assert records(USER) == [] and records(GROUP) == []
-    asyncio.run(userbot.notify_owners(bot, "💰 Оплата"))
-    assert len(bot.to(OWNER)) == 8 and records(OWNER) == bot.to(OWNER)[:7]
-
-
-class Req(dict):
-    def __init__(self, bot, uid):
-        super().__init__(uid=uid)
-        self.app = {adminapi.BOT: bot}
-
-
-def test_main_starts_the_cleaner_with_the_support_queue():
-    assert 'autodelete.loop(bot, userbot.tickets.drop_notices), "Служебные сообщения"' in inspect.getsource(ui.serve)
-
-
-@pytest.mark.asyncio
-async def test_support_notices_to_admins_are_recorded_but_replies_to_people_are_not(desk):
-    client, app, tg = desk
-    autodelete.set_hours(HELPER, 1)
-    with autodelete.db:
-        autodelete.db.execute("INSERT INTO autodelete VALUES(?,?)", (GUEST, 1))
-    status, _ = await call(client, "POST", "/api/support", payload={"text": "Не приходят объявления"})
-    assert status == 200
-    helper_notice = [501 + i for i, (chat, _, _) in enumerate(tg.messages) if chat == HELPER]
-    assert len(helper_notice) == 1 and records(HELPER) == helper_notice and records(DESK_OWNER) == []
-    assert (await call(client, "POST", f"{DESK}/1/reply", HELPER, {"text": "Проверьте фильтры"}))[0] == 200
-    assert (await call(client, "POST", f"{DESK}/1/close", HELPER, {}))[0] == 200
-    assert len(tg.to(GUEST)) == 2 and records(GUEST) == []
-    assert await autodelete.sweep(app.bot, datetime.now() + timedelta(hours=2), userbot.tickets.drop_notices) == 1
-    assert tg.deleted == [(HELPER, helper_notice)] and records(HELPER) == []
-    left = {chat for chat, _, _ in userbot.tickets.due_notices(datetime.now() + timedelta(days=1))}
-    assert left == {DESK_OWNER, GUEST}
-
-
 @pytest.mark.asyncio
 async def test_api_reads_and_sets_the_callers_own_setting(api, monkeypatch):
     monkeypatch.setattr(settings, "admin_ids", {99})
@@ -279,9 +198,8 @@ async def test_api_reads_and_sets_the_callers_own_setting(api, monkeypatch):
         assert response.status == 400 and (await response.json())["error"] == "Проверьте срок", bad
     assert (await client.post(path, headers=head(99), json=[6])).status == 400
     assert autodelete.hours_of(99) == 6
-    assert [r["action"] for r in audit.entries("admin", actor=99)[0]] == ["Автоудаление служебных сообщений"]
     for method in ("get", "post"):
-        assert (await getattr(client, method)(path, headers=head(1), json={"hours": 1})).status == 403
+        assert (await getattr(client, method)(path, headers=head(3), json={"hours": 1})).status == 403
         assert (await getattr(client, method)(path, json={"hours": 1})).status == 401
     assert autodelete.hours_of(1) == 0
     off = await (await client.post(path, headers=head(99), json={"hours": 0})).json()
@@ -293,7 +211,7 @@ def test_chat_command_shows_the_same_choice_and_buttons_switch_it(bench):
     asyncio.run(control.cmd_autodelete(msg))
     text, markup = msg.answers[0]
     assert text == ("🧹 Автоудаление служебных сообщений: выключено.\n"
-                    "Технические уведомления и сообщения поддержки в вашем чате с ботом.")
+                    "Технические уведомления в вашем чате с ботом.")
     row = markup.inline_keyboard[0]
     assert [(b.text, b.callback_data) for b in row] == [("✅ Выкл", "ad:0"), ("1 ч", "ad:1"), ("6 ч", "ad:6"), ("24 ч", "ad:24")]
     shown = Shown()
@@ -312,3 +230,34 @@ def test_chat_command_shows_the_same_choice_and_buttons_switch_it(bench):
     assert autodelete.hours_of(ADMIN) == 0 and records(ADMIN) == [] and alerts == ["Автоудаление служебных сообщений выключено"]
     assert asyncio.run(control.from_admin(Msg(USER))) is False and asyncio.run(control.callback_from_admin(press("ad:1", uid=USER)[0])) is False
     assert "/autodelete" in control.debug_help(False)
+
+
+def test_every_admin_notice_sender_records_only_admin_chats(bench, monkeypatch):
+    bot = Bot()
+    autodelete.set_hours(OWNER, 1)
+    autodelete.set_hours(ADMIN, 6)
+    monitor = SimpleNamespace(bot=bot, store=bench)
+
+    async def refresh(models=None):
+        return 7
+
+    monkeypatch.setattr(ui, "monitor", SimpleNamespace(refresh_prices=refresh, refreshing=False), raising=False)
+    monkeypatch.setattr(ui, "store", bench, raising=False)
+
+    async def run():
+        await Monitor.notify_admins(monitor, "⚠️ Авито видит IP не из России")
+        await Monitor.notify_owners(monitor, "⚠️ Проверка базы цен")
+        wanted = asyncio.get_running_loop().create_future()
+        wanted.set_result(True)
+        admin_ops.rotation_chats.update({ADMIN})
+        await admin_ops.report_rotation(bot, wanted)
+        await ui.run_price_refresh(bot, OWNER)
+        await bot.send_message(USER, "находка")
+
+    asyncio.run(run())
+    assert len(bot.to(OWNER)) >= 3 and len(bot.to(ADMIN)) == 2
+    assert records(OWNER) == bot.to(OWNER) and records(ADMIN) == bot.to(ADMIN) and records(USER) == []
+
+
+def test_main_starts_the_cleaner():
+    assert 'autodelete.loop(bot), "Служебные сообщения"' in inspect.getsource(ui.serve)

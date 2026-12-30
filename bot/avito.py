@@ -14,7 +14,6 @@ from playwright.async_api import async_playwright
 
 from bot.catalog import CATALOG_PATH, UNIQUE_PMAX
 from bot.config import ROOT, SEARCH_PATH, settings
-from bot.mobile import MOBILE_JS, MOBILE_ORIGIN, MOBILE_PAGE
 from bot.parser import BASE, PHOTO_HOST, https_on, is_blocked, is_security_check, login_mark
 
 log = logging.getLogger(__name__)
@@ -198,7 +197,6 @@ class Pace:
         return at - now
 
 
-
 def json_gap() -> tuple[float, float]:
     top = max(JSON_GAP_MIN, settings.json_gap_sec)
     return top * 0.9, top
@@ -212,7 +210,6 @@ class Avito:
         self._lock = asyncio.Lock()
         self._check_lock = asyncio.Lock()
         self._check_page = None
-        self._mobile_tab = None
         self.profile = profile
         self.proxy: str | None = proxy or settings.proxy_url or None
         self.light = settings.light_pages
@@ -247,7 +244,7 @@ class Avito:
     async def start(self):
         self._pw = await async_playwright().start()
         self._ctx = await launch_context(self._pw, self.proxy, settings.headless, self.profile)
-        self._main = self._check_page = self._mobile_tab = None
+        self._main = self._check_page = None
         self._kept: set = set()
         if settings.light_pages:
             await self._ctx.route("**/*", self._route)
@@ -349,30 +346,6 @@ class Avito:
             log.info("JSON-запрос списка: HTTP %s%s", res.get("status"), " (PoW)" if res.get("pow") else "")
             return None
         return res.get("data")
-
-    async def mobile(self, path: str) -> dict:
-        await asyncio.sleep(self.json_wait())
-        async with self._locked():
-            if not self._ctx:
-                return {"status": None, "items": [], "head": "нет браузера"}
-            await asyncio.sleep(max(0.0, self._next_request - time.monotonic(), self.json_wait()))
-            self._next_json = time.monotonic() + random.uniform(*json_gap())
-            try:
-                page = self._mobile_tab
-                if page is None or page not in self._ctx.pages or not page.url.startswith((MOBILE_ORIGIN, BASE)):
-                    if page is not None:
-                        await self.close_tab(page)
-                    page = self._mobile_tab = await self.open_tab(light=True)
-                    await page.goto(MOBILE_PAGE, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT)
-                    if not page.url.startswith((MOBILE_ORIGIN, BASE)):
-                        return {"status": "redirect", "items": [], "head": page.url[:120]}
-                res = await asyncio.wait_for(page.evaluate(MOBILE_JS, path), CATALOG_TIMEOUT)
-                res["head"] = f"{'m' if page.url.startswith(MOBILE_ORIGIN) else 'www'}: {res.get('head', '')}"
-                return res
-            except Exception as e:
-                return {"status": "error", "items": [], "head": str(e).split("\n")[0][:120]}
-            finally:
-                self._next_request = time.monotonic() + random.uniform(*CATALOG_PAUSE)
 
     @staticmethod
     async def _catalog_json(page, path: str) -> dict:

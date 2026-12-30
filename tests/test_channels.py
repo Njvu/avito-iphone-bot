@@ -21,51 +21,6 @@ def test_group_commands_are_gone():
     assert "/add_here" not in ui.HELP and "/channels" not in ui.HELP and "в группу" not in ui.HELP
 
 
-def test_maintenance_is_announced_on_pause_and_resume(tmp_path, monkeypatch):
-    store = Store(tmp_path / "t.sqlite")
-    ui.store = store
-    monkeypatch.setattr(ui.control, "ctx", SimpleNamespace(store=store), raising=False)
-    monkeypatch.setattr(ui.settings, "group_chat_id", -1)
-    monkeypatch.setattr(ui.settings, "admin_ids", {10, 20})
-    store.add_channel(-2, -1)
-    store.add_admin(30, "Новый")
-    sent = []
-
-    class Bot:
-        async def send_message(self, chat, text, **kw):
-            if chat == 20:
-                raise RuntimeError("chat not found")
-            sent.append((chat, text))
-
-    class Msg(FakeMessage):
-        def __init__(self, text):
-            super().__init__("private", 10)
-            self.text, self.bot, self.from_user = text, Bot(), SimpleNamespace(id=10)
-
-    async def noop(*a, **kw):
-        return None
-
-    pause = Msg("⏸ Пауза")
-    asyncio.run(ui.cmd_pause(pause))
-    assert store.get_state("paused") == "1" and "технических работах" in pause.answers[-1] and not sent
-    asyncio.run(ui.cb_maintenance(SimpleNamespace(data="mt:-1", bot=Bot(), from_user=SimpleNamespace(id=10),
-                                                  message=None, answer=noop)))
-    assert not sent and store.get_state(ui.control.MAINTENANCE_KEY) != "1"
-    asyncio.run(ui.cb_maintenance(SimpleNamespace(data="mt:30", bot=Bot(), from_user=SimpleNamespace(id=10),
-                                                  message=None, answer=noop)))
-    assert [chat for chat, _ in sent] == [-1, -2, 30] and all("Ориентировочно заработает к" in t for _, t in sent)
-    assert store.get_state(ui.control.MAINTENANCE_KEY) == "1"
-    sent.clear()
-    resume = Msg("▶️ Запуск")
-    asyncio.run(ui.cmd_pause(resume))
-    assert store.get_state("paused") == "0" and [chat for chat, _ in sent] == [-1, -2, 30]
-    assert all(t == ui.control.RESUMED_TEXT for _, t in sent) and "групп 2, админам 1" in resume.answers[-1]
-    assert store.get_state(ui.control.MAINTENANCE_KEY) == ""
-    sent.clear()
-    asyncio.run(ui.cmd_pause(Msg("▶️ Запуск")))
-    assert not sent
-
-
 class FakeBot:
     def __init__(self):
         self.left, self.sent = [], []
@@ -139,8 +94,7 @@ def test_users_and_admins_get_their_command_menus(tmp_path, monkeypatch):
     users = next(cmds for cmds, scope in calls if scope.type == "all_private_chats")
     admin = next(cmds for cmds, scope in calls if scope.type == "chat" and scope.chat_id == 7)
     helper = next(cmds for cmds, scope in calls if scope.type == "chat" and scope.chat_id == 8)
-    assert users == ["start", "terms", "paysupport", "myid"]
-    assert admin == helper == ["start", "myid"]
+    assert users == admin == helper == ["start", "myid"]
     assert deleted == ["all_group_chats"]
     assert {name for cmds, scope in calls for name in cmds}.isdisjoint({"add_here", "remove_here", "status_here", "status_off", "speed"})
 

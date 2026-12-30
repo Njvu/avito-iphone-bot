@@ -10,7 +10,6 @@ import pytest
 
 import bot.feed as feed
 import bot.monitor as mon
-from bot import userbot
 from bot.config import settings
 
 

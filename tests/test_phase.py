@@ -12,7 +12,7 @@ import bot.watchdog as wd
 from bot.config import settings
 from bot.parser import Card
 from bot.phase import SwitchClock
-from test_lanes import lanes, second
+from test_lanes import lanes, second  # noqa: F401
 
 BASE = 1_795_000_020.0
 

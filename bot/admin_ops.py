@@ -10,8 +10,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import FSInputFile
 from aiohttp import web
 
-from bot import adminapi, autodelete, control, rights
-from bot.adminapi import Denied, Rejected, owners, reply
+from bot import adminapi, autodelete, control
+from bot.adminapi import Rejected, owners, reply
 from bot.avito import search_url
 from bot.captcha import NEW_IMAGE
 from bot.config import REGIONS
@@ -27,7 +27,6 @@ SHOW_WAIT_SEC = 45
 CAPTCHA_WAIT_SEC = 30
 NUMBER = re.compile(r"[0-9]{1,6}")
 CAPTCHA_TEXT = re.compile(r"[0-9A-Za-zА-Яа-яЁё]{1,20}")
-ANNOUNCE = {minutes for minutes, _ in control.MAINTENANCE_TIMES} | {0, -1}
 SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"))
 RESTART_TEXT = "♻️ Перезапускаю бота — вернусь через ~30 с."
 background: set[asyncio.Task] = set()
@@ -83,15 +82,11 @@ def health() -> dict | None:
 
 def snapshot(uid: int) -> dict:
     store, monitor, now, owner = control.ctx.store, control.ctx.monitor, datetime.now(), control.is_owner(uid)
-    audience = control.maintenance_audience()
     return {"status": adminapi.hooks["status"](), "speed": control.speed_text(), "health": health(),
-            "paused": store.get_state("paused") == "1", "maintenance": bool(audience),
-            "maintenance_all": audience == control.MAINTENANCE_ALL,
+            "paused": store.get_state("paused") == "1",
             "browser_until": browser_until(now), "captcha_wait": bool(monitor.status.get("captcha_wait")),
-            "remote": monitor.remote is not None, "live": live_place(uid), "uid": uid, "owner": owner, "finance": rights.finance(uid),
-            "debug": control.debug_help(owner, rights.finance(uid)),
-            "announce": [{"minutes": minutes, "title": title} for minutes, title in control.MAINTENANCE_TIMES],
-            "at": adminapi.stamp(now)}
+            "remote": monitor.remote is not None, "live": live_place(uid), "uid": uid, "owner": owner,
+            "debug": control.debug_help(owner), "at": adminapi.stamp(now)}
 
 
 async def status(request: web.Request) -> web.Response:
@@ -100,13 +95,13 @@ async def status(request: web.Request) -> web.Response:
 
 async def log_tail(request: web.Request) -> web.Response:
     count = query_number(request, "lines", LOG_LINES, LOG_MAX, "Строк")
-    lines = await asyncio.to_thread(control.tail_lines, count, owner=rights.finance(adminapi.uid_of(request)))
+    lines = await asyncio.to_thread(control.tail_lines, count)
     return reply({"count": count, "lines": [control.short(line) for line in lines]})
 
 
 async def errors(request: web.Request) -> web.Response:
     minutes = query_number(request, "minutes", ERROR_MINUTES, ERROR_MAX, "Минут")
-    lines, start, partial = await asyncio.to_thread(control.problems, minutes, rights.finance(adminapi.uid_of(request)))
+    lines, start, partial = await asyncio.to_thread(control.problems, minutes)
     kinds = Counter(re.sub(r"\d+", "#", control.short(line)[9:70]) for line in lines)
     return reply({"minutes": minutes, "count": len(lines),
                   "kinds": [{"text": text, "count": count} for text, count in kinds.most_common(ERROR_KINDS)],
@@ -167,41 +162,6 @@ async def rotate(request: web.Request) -> web.Response:
 async def restart(request: web.Request) -> web.Response:
     control.schedule_restart(adminapi.uid_of(request))
     return reply({"message": RESTART_TEXT})
-
-
-async def pause(request: web.Request) -> web.Response:
-    uid, data = adminapi.uid_of(request), await adminapi.body(request)
-    minutes, everyone = data.get("minutes"), data.get("everyone", False)
-    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes not in ANNOUNCE:
-        raise Rejected("Выберите, сколько примерно займут работы")
-    if not isinstance(everyone, bool):
-        raise Rejected("«Всем пользователям»: да или нет")
-    if everyone and not control.is_owner(uid):
-        raise Denied("Рассылать всем пользователям могут только владельцы")
-    store = control.ctx.store
-    was_paused = store.get_state("paused") == "1"
-    store.set_state("paused", "1")
-    store.set_state(BROWSER_PAUSE_KEY, "")
-    if minutes < 0:
-        message = "🔕 Пауза без объявления."
-    elif was_paused and control.maintenance_audience():
-        message = "📢 О технических работах уже сообщено, повторно не рассылаю."
-    else:
-        message = await control.announce_maintenance(adminapi.bot_of(request), minutes, uid, everyone)
-    log.info("Админ %s в приложении: пауза, объявление %s%s", uid, minutes, ", всем пользователям" if everyone else "")
-    return reply({**snapshot(uid), "message": message})
-
-
-async def resume(request: web.Request) -> web.Response:
-    uid, store = adminapi.uid_of(request), control.ctx.store
-    store.set_state("paused", "0")
-    store.set_state(BROWSER_PAUSE_KEY, "")
-    control.close_browser()
-    message = "▶️ Мониторинг запущен."
-    if note := await control.announce_resumed(adminapi.bot_of(request), uid):
-        message += f" {note}"
-    log.info("Админ %s в приложении: поиск запущен", uid)
-    return reply({**snapshot(uid), "message": message})
 
 
 async def browser(request: web.Request) -> web.Response:
@@ -292,9 +252,8 @@ async def live_here(request: web.Request) -> web.Response:
 
 
 ROUTES = [("GET", f"{BASE}/status", status), ("GET", f"{BASE}/log", log_tail), ("GET", f"{BASE}/errors", errors),
-          ("POST", f"{BASE}/logfile", adminapi.finance_only(log_file)), ("GET", f"{BASE}/ip", ip), ("POST", f"{BASE}/rotate", owners(rotate)),
-          ("POST", f"{BASE}/restart", owners(restart)), ("POST", f"{BASE}/pause", pause),
-          ("POST", f"{BASE}/resume", resume), ("POST", f"{BASE}/browser", owners(browser)), ("GET", f"{BASE}/captcha", captcha),
+          ("POST", f"{BASE}/logfile", log_file), ("GET", f"{BASE}/ip", ip), ("POST", f"{BASE}/rotate", rotate),
+          ("POST", f"{BASE}/restart", restart), ("POST", f"{BASE}/browser", browser), ("GET", f"{BASE}/captcha", captcha),
           ("POST", f"{BASE}/captcha", captcha_answer), ("POST", f"{BASE}/captcha/new", captcha_new),
           ("POST", f"{BASE}/live/off", live_off), ("POST", f"{BASE}/live/here", live_here)]
 ROUTES = [(method, path, owners(handler)) for method, path, handler in ROUTES]

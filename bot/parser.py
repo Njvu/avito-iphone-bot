@@ -337,3 +337,11 @@ def parse_item(html: str) -> ItemPage:
         price=int(digits) if (digits := re.sub(r"\D", "", _text(tree.css_first('[data-marker="item-view/item-price"]'))))
         else None,
     )
+
+
+ITEM_ID = re.compile(r"_(\d{6,})$")
+
+
+def item_id(url: str) -> str | None:
+    m = ITEM_ID.search(urlsplit(url).path)
+    return m.group(1) if m else None

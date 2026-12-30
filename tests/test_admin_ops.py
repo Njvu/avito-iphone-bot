@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import logging
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import PinChatMessage
 
-from bot import admin_ops, admin_revenue, adminapi, control, userbot
+from bot import admin_ops, adminapi, control
 from bot.captcha import NEW_IMAGE
 from bot.config import settings
 from bot.monitor import BROWSER_PAUSE_KEY
@@ -124,9 +123,6 @@ class FakeMonitor:
         return self.wanted
 
 
-OWNER_ROUTES = (("POST", "/logfile"), ("POST", "/rotate"), ("POST", "/restart"), ("POST", "/browser"))
-
-
 @pytest.fixture(autouse=True)
 def owner(monkeypatch):
     monkeypatch.setattr(settings, "admin_ids", {ADMIN})
@@ -185,38 +181,18 @@ async def test_only_admins_reach_ops(api, ops):
 async def test_status_shows_state_live_place_and_help(api, ops):
     client, _, _ = api
     h = await admin(client)
-    ops.store.state.update({"paused": "1", control.MAINTENANCE_KEY: "1", control.LIVE_KEY: f"{GROUP}:5:7",
+    ops.store.state.update({"paused": "1", control.LIVE_KEY: f"{GROUP}:5:7",
                             BROWSER_PAUSE_KEY: str(time.time() + 600)})
     ops.monitor.status["captcha_wait"] = True
     data = await (await client.get(f"{URL}/status", headers=h)).json()
     assert data["status"].startswith("<b>📊 Статус</b>") and "За последний час" in data["speed"]
-    assert data["paused"] is data["maintenance"] is data["captcha_wait"] is data["remote"] is True
+    assert data["paused"] is data["captcha_wait"] is data["remote"] is True
     assert data["live"] == {"chat": GROUP, "message": 5, "thread": 7, "mine": False, "group": True}
     assert data["uid"] == ADMIN and data["debug"] == control.debug_help(True) and data["browser_until"] and data["owner"] is True
-    assert [item["minutes"] for item in data["announce"]] == [15, 30, 60, 120]
     ops.store.state.update({control.LIVE_KEY: "", BROWSER_PAUSE_KEY: str(time.time() - 5)})
     ops.monitor.remote = None
     data = await (await client.get(f"{URL}/status", headers=h)).json()
     assert data["live"] is None and data["browser_until"] is None and data["remote"] is False
-
-
-@pytest.mark.asyncio
-async def test_admin_who_is_not_an_owner_has_no_status_section(api, ops, chat, monkeypatch):
-    client, app, _ = api
-    monkeypatch.setattr(settings, "admin_ids", {7})
-    h = await admin(client)
-    control.LOG.write_text("строка\n", encoding="utf-8")
-    ops.monitor.status["captcha_wait"] = True
-    restarts = []
-    monkeypatch.setattr(control, "schedule_restart", restarts.append)
-    assert control.debug_help(False) and "/rotate" not in control.debug_help(False)
-    routes = OWNER_ROUTES + (("GET", "/status"), ("GET", "/log"), ("GET", "/errors"), ("POST", "/pause"), ("POST", "/resume"),
-                             ("GET", "/captcha"), ("POST", "/captcha"), ("POST", "/live/here"), ("POST", "/live/off"), ("GET", "/ip"))
-    for method, path in routes:
-        response = await client.request(method, URL + path, headers=h, json={"text": "ab12", "minutes": -1})
-        assert response.status == 403 and "владельц" in (await response.json())["error"], path
-    assert not restarts and not app.bot.documents and ops.monitor.rotations == 0 and not ops.monitor.captcha.answers
-    assert ops.monitor.remote.opened == 0 and ops.store.state["paused"] == "0"
 
 
 @pytest.mark.asyncio
@@ -333,74 +309,6 @@ async def test_restart_is_scheduled_for_the_admin(api, ops, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pause_announces_maintenance_and_resume_reports_back(api, ops, chat):
-    client, _, _ = api
-    h = await admin(client)
-    state = ops.store.state
-    for bad in ({"minutes": 45}, {"minutes": "30"}, {"minutes": True}, {"minutes": 30.0}, {"minutes": None}, {}):
-        assert (await client.post(f"{URL}/pause", headers=h, json=bad)).status == 400, bad
-    assert state["paused"] == "0" and not chat.messages
-    state[BROWSER_PAUSE_KEY] = str(time.time() + 600)
-    data = await (await client.post(f"{URL}/pause", headers=h, json={"minutes": 30})).json()
-    assert state["paused"] == "1" and state[BROWSER_PAUSE_KEY] == "" and state[control.MAINTENANCE_KEY] == "1"
-    assert data["paused"] is data["maintenance"] is True and "групп 1, админам 1" in data["message"]
-    assert sorted(m[0] for m in chat.messages) == [GROUP, OTHER_ADMIN]
-    assert all(m[1].startswith("🛠") and "Ориентировочно" in m[1] for m in chat.messages)
-    chat.messages.clear()
-    resumed = await (await client.post(f"{URL}/resume", headers=h, json={})).json()
-    assert state["paused"] == "0" and state[control.MAINTENANCE_KEY] == "" and resumed["paused"] is False
-    assert sorted(m[0] for m in chat.messages) == [GROUP, OTHER_ADMIN] and {m[1] for m in chat.messages} == {control.RESUMED_TEXT}
-    chat.messages.clear()
-    quiet = await (await client.post(f"{URL}/pause", headers=h, json={"minutes": -1})).json()
-    assert quiet["message"] == "🔕 Пауза без объявления." and state["paused"] == "1" and state[control.MAINTENANCE_KEY] == ""
-    await client.post(f"{URL}/pause", headers=h, json={"minutes": 0})
-    assert len(chat.messages) == 2 and "Ориентировочно" not in chat.messages[0][1]
-    chat.messages.clear()
-    state[control.MAINTENANCE_KEY] = ""
-    plain = await (await client.post(f"{URL}/resume", headers=h, json={})).json()
-    assert plain["message"] == "▶️ Мониторинг запущен." and not chat.messages
-
-
-@pytest.mark.asyncio
-async def test_pause_can_tell_every_user_and_resume_tells_the_same_people(api, ops, chat, monkeypatch):
-    client, _, _ = api
-    h = await admin(client)
-    state = ops.store.state
-    ops.people = lambda: [ADMIN, OTHER_ADMIN, 1, 2, 3]
-    monkeypatch.setattr(control, "MAILING_RATE", 1000)
-    for bad in ("yes", 1, 0, None, [], {}):
-        assert (await client.post(f"{URL}/pause", headers=h, json={"minutes": 30, "everyone": bad})).status == 400, bad
-    assert state["paused"] == "0" and not chat.messages
-    data = await (await client.post(f"{URL}/pause", headers=h, json={"minutes": 30, "everyone": True})).json()
-    await asyncio.gather(*control.mailings, return_exceptions=True)
-    assert state[control.MAINTENANCE_KEY] == control.MAINTENANCE_ALL and data["maintenance"] is data["maintenance_all"] is True
-    assert "групп 1, админам 1" in data["message"] and "📢 Рассылка всем пользователям запущена: 3 человека" in data["message"]
-    assert sorted(m[0] for m in chat.messages) == [GROUP, 1, 2, 3, OTHER_ADMIN] and all(m[1].startswith("🛠") for m in chat.messages)
-    chat.messages.clear()
-    resumed = await (await client.post(f"{URL}/resume", headers=h, json={})).json()
-    await asyncio.gather(*control.mailings, return_exceptions=True)
-    assert sorted(m[0] for m in chat.messages) == [GROUP, 1, 2, 3, OTHER_ADMIN] and {m[1] for m in chat.messages} == {control.RESUMED_TEXT}
-    assert state[control.MAINTENANCE_KEY] == "" and resumed["maintenance"] is resumed["maintenance_all"] is False
-    assert "Рассылка всем пользователям запущена: 3 человека" in resumed["message"]
-    chat.messages.clear()
-    plain = await (await client.post(f"{URL}/pause", headers=h, json={"minutes": 0, "everyone": False})).json()
-    await asyncio.gather(*control.mailings, return_exceptions=True)
-    assert sorted(m[0] for m in chat.messages) == [GROUP, OTHER_ADMIN] and state[control.MAINTENANCE_KEY] == control.MAINTENANCE_ADMINS
-    assert plain["maintenance"] is True and plain["maintenance_all"] is False and "Рассылка" not in plain["message"]
-
-
-@pytest.mark.asyncio
-async def test_only_owners_pause_and_tell_from_the_app(api, ops, chat, monkeypatch):
-    client, _, _ = api
-    h = await admin(client)
-    monkeypatch.setattr(settings, "admin_ids", {7})
-    ops.people = lambda: [1, 2]
-    for everyone in (True, False):
-        assert (await client.post(f"{URL}/pause", headers=h, json={"minutes": 30, "everyone": everyone})).status == 403
-    assert ops.store.state["paused"] == "0" and not chat.messages and not control.mailings
-
-
-@pytest.mark.asyncio
 async def test_browser_pauses_search_and_gives_the_link(api, ops):
     client, _, _ = api
     h = await admin(client)
@@ -414,7 +322,8 @@ async def test_browser_pauses_search_and_gives_the_link(api, ops):
     tunnel = await (await client.post(f"{URL}/browser", headers=h, json={})).json()
     assert tunnel["browser"]["hint"] == control.browser_hint(remote.urls, remote.port) and "ssh" in tunnel["browser"]["hint"]
     assert remote.closed == 0
-    resumed = await (await client.post(f"{URL}/resume", headers=h, json={})).json()
+    adminapi.set_paused(False, ADMIN)
+    resumed = await (await client.get(f"{URL}/status", headers=h)).json()
     assert state["paused"] == "0" and state[BROWSER_PAUSE_KEY] == "" and resumed["browser_until"] is None and remote.closed == 1
     ops.monitor.remote = None
     refused = await client.post(f"{URL}/browser", headers=h, json={})
@@ -449,17 +358,6 @@ async def test_captcha_can_be_answered_from_the_app(api, ops):
 
 
 @pytest.mark.asyncio
-async def test_resume_in_the_app_keeps_the_link_of_a_pending_captcha(api, ops):
-    client, _, _ = api
-    h = await admin(client)
-    ops.monitor.status["captcha_wait"] = True
-    ops.monitor.remote.open()
-    assert (await client.post(f"{URL}/resume", headers=h, json={})).status == 200 and ops.monitor.remote.closed == 0
-    ops.monitor.status["captcha_wait"] = False
-    assert (await client.post(f"{URL}/resume", headers=h, json={})).status == 200 and ops.monitor.remote.closed == 1
-
-
-@pytest.mark.asyncio
 async def test_live_status_off_and_moved_to_the_admin_chat(api, ops, chat):
     client, _, _ = api
     h = await admin(client)
@@ -484,48 +382,6 @@ class ChatMessage:
 
     async def answer(self, text, **kwargs):
         self.answers.append(text)
-
-
-@pytest.mark.asyncio
-async def test_second_owner_does_not_see_owner_lines_in_the_log(api, ops, monkeypatch):
-    client, _, _ = api
-    h = await admin(client)
-    handler = logging.FileHandler(control.LOG, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root, bot_log = logging.getLogger(), logging.getLogger("bot")
-    level = bot_log.level
-    root.addHandler(handler)
-    bot_log.setLevel(logging.INFO)
-    try:
-        assert (await client.post("/api/admin/promos", headers=h, json={"code": "SECRET90", "percent": 90})).status == 200
-        userbot.owner_log.info("Оплата: 1 тариф week base, 99000 RUB, промокод SECRET90")
-        admin_revenue.log.warning("Админ 99 в приложении: доходы, настройки")
-        for _ in range(3):
-            await client.get("/api/me", headers={"X-Forwarded-For": "203.0.113.77"})
-        try:
-            raise RuntimeError("секрет в трассировке")
-        except RuntimeError:
-            userbot.owner_log.exception("Оплата упала")
-        logging.getLogger("bot.monitor").warning("Авито ответил 429, пауза 30 с")
-    finally:
-        root.removeHandler(handler)
-        handler.close()
-        bot_log.setLevel(level)
-    secrets = ("SECRET90", "Оплата", "доходы", "Безопасность", "203.0.113.77", "трассировке")
-
-    async def seen():
-        lines = (await (await client.get(f"{URL}/log?lines=200", headers=h)).json())["lines"]
-        errors = await (await client.get(f"{URL}/errors", headers=h)).json()
-        chat = ChatMessage(ADMIN)
-        await control.cmd_log(chat, SimpleNamespace(args="200"))
-        await control.cmd_errors(chat, SimpleNamespace(args="60"))
-        return "\n".join(lines + errors["lines"] + [k["text"] for k in errors["kinds"]]), "\n".join(chat.answers)
-
-    for text in await seen():
-        assert all(secret in text for secret in secrets) and "Авито ответил 429" in text
-    monkeypatch.setattr(settings, "partner_ids", {ADMIN})
-    for text in await seen():
-        assert not [secret for secret in secrets if secret in text] and "Авито ответил 429" in text
 
 
 @pytest.mark.asyncio

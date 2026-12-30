@@ -2,7 +2,7 @@ import pytest
 import time
 
 import bot.feed as feed
-from bot import userbot, webapp
+from bot import webapp
 from bot.config import settings
 from bot.matching import FRESH_SEC, Filters, Offer, why_not, wants
 from test_feed import KRD, card, make, offer, run_jobs

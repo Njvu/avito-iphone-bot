@@ -143,10 +143,6 @@ def storage_text(gb: int) -> str:
     return f"{gb // 1024} ТБ" if gb >= 1024 else f"{gb} ГБ"
 
 
-def within_market(offer: Offer) -> bool:
-    return offer.market is not None and offer.price <= offer.market
-
-
 def suspicious(offer: Offer) -> bool:
     return offer.average is not None and offer.price * SUSPICIOUS_RATIO <= offer.average
 

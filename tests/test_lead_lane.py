@@ -12,8 +12,8 @@ from bot.avito import Blocked
 from bot.config import settings
 from bot.parser import Card
 from test_fast_json import _below_market
-from test_json_pacing import JsonPage, _avito, slept
-from test_lanes import blocked, cities, lanes, second, spin
+from test_json_pacing import JsonPage, _avito, slept  # noqa: F401
+from test_lanes import blocked, cities, lanes, second, spin  # noqa: F401
 from test_login_check import two_lanes
 
 BOTH = ["krasnodar", "moskva"]
@@ -52,7 +52,7 @@ def test_spare_lane_two_idles_without_requests_until_a_city_is_abandoned(lead, m
 
     async def cycle(pages=None, light=False, lane=None):
         calls.append(lane.n)
-        lane.polled = time.monotonic()
+        lane.polled = lead.clock
 
     async def run(times):
         task = asyncio.create_task(m.run_lane(lane))
@@ -75,7 +75,7 @@ def test_leader_lane_two_runs_cycles(lead, monkeypatch):
 
     async def cycle(pages=None, light=False, lane=None):
         calls.append(lane.n)
-        lane.polled = time.monotonic()
+        lane.polled = lead.clock
         raise asyncio.CancelledError
 
     monkeypatch.setattr(m, "cycle", cycle)

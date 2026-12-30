@@ -10,7 +10,9 @@ from aiogram.types import BufferedInputFile, Chat, Message, ReplyKeyboardRemove,
 
 from bot import __main__ as ui
 from bot import adminpanel, control, userbot
-from test_userbot import store
+from bot.db import Store
+from bot.users import Users
+from test_userbot import store  # noqa: F401
 
 ADMIN = User(id=99, is_bot=False, first_name="Админ")
 PERSON = User(id=1, is_bot=False, first_name="Клиент")
@@ -41,34 +43,6 @@ def update(user, text, message_id):
     return Update(update_id=message_id, message=Message(
         message_id=message_id, date=datetime.now(), text=text, chat=Chat(id=user.id, type="private"), from_user=user,
         entities=entities))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["/start", "/menu", "🏠 Панель"])
-@pytest.mark.parametrize("url", ["https://example.test/app", ""])
-async def test_admin_opens_app_without_chat_panel(store, monkeypatch, text, url):
-    monkeypatch.setattr(control, "is_admin", lambda uid: uid == 99)
-    monkeypatch.setattr(ui.settings, "webapp_url", url)
-    monkeypatch.setattr(ui, "monitor", SimpleNamespace(captcha=SimpleNamespace(is_reply=lambda m: False)), raising=False)
-    bot = Bot("1:test", session=Session())
-    dp = Dispatcher()
-    dp.include_router(ui.router)
-    try:
-        await dp.feed_update(bot, update(ADMIN, text, 7))
-        methods = bot.session.methods
-        assert len(methods) == 3 and isinstance(methods[0].reply_markup, ReplyKeyboardRemove)
-        assert isinstance(methods[1], DeleteMessage) and methods[1].message_id == 101
-        assert methods[2].caption == "Админка — во вкладке «Админ» приложения." and methods[2].photo
-        markup = methods[2].reply_markup
-        if url:
-            buttons = [b for row in markup.inline_keyboard for b in row]
-            assert len(buttons) == 1 and buttons[0].web_app.url == userbot.app_url()
-            assert all(not b.callback_data for b in buttons)
-        else:
-            assert markup is None
-    finally:
-        dp.sub_routers.remove(ui.router)
-        ui.router._parent_router = None
 
 
 def test_commands_for_admin_and_owner_are_identical(monkeypatch):
@@ -106,14 +80,49 @@ async def test_admin_commands_and_replies_are_tracked_but_files_alerts_and_clien
 
 
 @pytest.mark.asyncio
-async def test_wipe_preserves_live_message(store, monkeypatch):
-    monkeypatch.setattr(control, "live_target", lambda: (99, 10, None))
-    store.touch(99, "Админ", "boss")
-    userbot.remember(99, 10, 11)
-    removed = []
+@pytest.mark.parametrize("text", ["/start", "/menu"])
+@pytest.mark.parametrize("url", ["https://example.test/app", ""])
+async def test_start_shows_the_app_button_or_the_local_address(store, monkeypatch, text, url):
+    monkeypatch.setattr(control, "is_admin", lambda uid: uid == 99)
+    monkeypatch.setattr(ui.settings, "webapp_url", url)
+    monkeypatch.setattr(control, "live_target", lambda: None)
+    monkeypatch.setattr(ui, "monitor", SimpleNamespace(captcha=SimpleNamespace(is_reply=lambda m: False)), raising=False)
+    bot = Bot("1:test", session=Session())
+    dp = Dispatcher()
+    dp.include_router(ui.router)
+    try:
+        await dp.feed_update(bot, update(ADMIN, text, 7))
+        shown = bot.session.methods[-1]
+        assert shown.photo and shown.caption == userbot.welcome_text() and store.get(99)["name"] == "Админ"
+        if url:
+            assert [b.web_app.url for row in shown.reply_markup.inline_keyboard for b in row] == [userbot.app_url()]
+        else:
+            assert shown.reply_markup is None and userbot.APP_LOCAL in shown.caption
+    finally:
+        dp.sub_routers.remove(ui.router)
+        ui.router._parent_router = None
 
-    async def delete_messages(uid, ids):
-        removed.append((uid, ids))
 
-    await adminpanel.wipe(SimpleNamespace(delete_messages=delete_messages), 99)
-    assert removed == [(99, [11])]
+@pytest.mark.asyncio
+async def test_strangers_get_their_id_through_the_real_routers(tmp_path, monkeypatch):
+    base = Store(tmp_path / "t.sqlite")
+    monkeypatch.setattr(control.settings, "admin_ids", {99})
+    monkeypatch.setattr(control, "ctx", SimpleNamespace(store=base), raising=False)
+    monkeypatch.setattr(ui, "monitor", SimpleNamespace(captcha=SimpleNamespace(is_reply=lambda m: False)), raising=False)
+    userbot.setup(Users(base.db), lambda: base.admin_ids(control.settings.admin_ids))
+    routers = (control.router, ui.router, control.public_router, userbot.router)
+    bot, dp = Bot("1:test", session=Session()), Dispatcher()
+    for router in routers:
+        dp.include_router(router)
+    try:
+        for n, text in enumerate(("/start", "привет", "/status", "/restart"), 1):
+            await dp.feed_update(bot, update(PERSON, text, n))
+        shown = [m.text for m in bot.session.methods]
+        assert len(shown) == 4 and all("<code>1</code>" in text and "ADMIN_IDS" in text for text in shown)
+        await dp.feed_update(bot, update(PERSON, "/myid", 9))
+        assert bot.session.methods[-1].text == "Ваш ID: <code>1</code>" and userbot.users.get(1) is None
+    finally:
+        for router in routers:
+            dp.sub_routers.remove(router)
+            router._parent_router = None
+        userbot.users, userbot.admins = None, lambda: set()

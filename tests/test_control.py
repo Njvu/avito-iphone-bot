@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import bot.control as control
 import bot.monitor as mon
-from bot import features
 from bot.config import settings
 from bot.db import Store
 from bot.parser import parse_item
@@ -224,64 +223,6 @@ def test_restart_button_asks_and_restarts_only_on_confirm(tmp_path, monkeypatch)
     assert edits[0] == "Перезапуск отменён." and edits[1].startswith("♻️") and stopped == [1]
 
 
-def test_only_owners_write_to_admins_as_the_bot(tmp_path, monkeypatch):
-    store, _ = _setup(tmp_path, monkeypatch)
-    store.add_admin(2, "Вася")
-    store.add_admin(3, "Петя")
-    sent, answers = [], []
-
-    class FakeBot:
-        async def send_message(self, chat, text):
-            if chat == 3:
-                raise RuntimeError("chat not found")
-            sent.append(("text", chat, text))
-
-        async def copy_message(self, chat, from_chat, message_id):
-            sent.append(("copy", chat, message_id))
-
-    class Msg:
-        def __init__(self, uid, chat_type="private", reply=None):
-            self.from_user = SimpleNamespace(id=uid)
-            self.chat = SimpleNamespace(type=chat_type, id=uid)
-            self.reply_to_message = reply
-            self.bot = FakeBot()
-
-        async def answer(self, text, **kw):
-            answers.append(text)
-
-    def cmd(args, name="say_admins"):
-        return SimpleNamespace(args=args, command=name)
-
-    async def run():
-        await control.cmd_say_admins(Msg(2), cmd("привет"))
-        await control.cmd_say_admins(Msg(1, "supergroup"), cmd("привет"))
-        await control.cmd_say_admins(Msg(1), cmd(""))
-        await control.cmd_say_admins(Msg(1), cmd("Собрание в 18:00"))
-        await control.cmd_say_admins(Msg(1, reply=SimpleNamespace(message_id=55)), cmd(None))
-
-    asyncio.run(run())
-    assert "только владельцы" in answers[0] and "только в личке" in answers[1] and "/say_admins текст" in answers[2]
-    assert sent == [("text", 2, "Собрание в 18:00"), ("copy", 2, 55), ("copy", 3, 55)]
-    assert "1 из 2" in answers[3] and "3" in answers[3] and "2 из 2" in answers[4]
-    assert not hasattr(control, "cmd_say")
-
-
-def test_avito_models_lists_only_models_the_bot_does_not_know(tmp_path, monkeypatch):
-    store, m = _setup(tmp_path, monkeypatch)
-    answers = []
-
-    class Msg:
-        async def answer(self, text, **kw):
-            answers.append(text)
-
-    async def catalog_models():
-        return [("iPhone 17 Pro", 22446491), ("iPhone 19 Pro", 99000001), ("iPhone Fold", 99000002)]
-
-    m.evaluation = SimpleNamespace(catalog_models=catalog_models)
-    asyncio.run(control.cmd_avito_models(Msg()))
-    assert "новых для бота: 2" in answers[0] and "99000001" in answers[0] and "22446491" not in answers[0]
-
-
 def test_old_listings_found_for_the_first_time_do_not_spoil_freshness(tmp_path, monkeypatch):
     import time
     from bot.parser import Card
@@ -314,7 +255,6 @@ def test_why_shows_listing_history_and_explains_unknown(tmp_path):
 
 
 def test_admin_commands_follow_the_admin_list(monkeypatch):
-    from aiogram.types import BotCommand
     calls = []
 
     class Bot:
@@ -418,21 +358,18 @@ def test_server_commands_are_for_owners_only(tmp_path, monkeypatch):
     log = tmp_path / "bot.log"
     log.write_text("x\n", encoding="utf-8")
     monkeypatch.setattr(control, "LOG", log)
-    args = SimpleNamespace(args="5", command="x")
 
     async def run():
         for command in (control.cmd_rotate, control.cmd_screen, control.cmd_browser, control.cmd_restart, control.cmd_restart_button,
                         control.cmd_logfile):
             await command(Msg(2))
-        for command in (control.cmd_race, control.cmd_probe, control.cmd_scan, control.cmd_compare_city):
-            await command(Msg(2), args)
         await control.cb_restart(SimpleNamespace(data="rs:yes", message=None, from_user=SimpleNamespace(id=2),
                                                  answer=lambda *a, **kw: noop()))
         await asyncio.sleep(1.2)
 
     asyncio.run(run())
-    assert len(answers) == 10 and all("владельц" in text for text in answers)
-    assert store.get_state("paused") != "1" and not stopped and not control.ctx.race and not control.ctx.scan
+    assert len(answers) == 6 and all("владельц" in text for text in answers)
+    assert store.get_state("paused") != "1" and not stopped
     answers.clear()
     asyncio.run(control.cmd_logfile(Msg(1)))
     assert answers == ["file"]
@@ -442,16 +379,12 @@ def test_debug_help_and_admin_list_show_only_what_the_viewer_may_use(tmp_path, m
     store, _ = _setup(tmp_path, monkeypatch)
     store.add_admin(2, "Вася")
     owner, admin = control.debug_help(True), control.debug_help(False)
-    for command in ("/rotate", "/browser", "/restart", "/logfile", "/race", "/probe", "/scan", "/compare_city", "/say",
-                    "/add_tester", "/add_admin"):
+    for command in ("/rotate", "/browser", "/restart", "/logfile", "/add_admin"):
         assert command in owner and command not in admin, command
-    for command in ("/status_here", "/speed", "/log 50", "/errors", "/ip", "/check", "/why", "/admins", "/testers", "/myid"):
+    for command in ("/status_here", "/speed", "/log 50", "/errors", "/ip", "/check", "/why", "/admins", "/myid"):
         assert command in owner and command in admin, command
     for command in ("/add_here", "/remove_here", "/channels", "/remove_chat", "/say "):
         assert command not in owner and command not in admin, command
-    assert "/say_admins" in owner and "в группу" not in owner and "в группе" not in owner
-    assert not {"add_here", "remove_here", "channels", "remove_chat", "say"} & {
-        name for names in features.COMMANDS.values() for name in names}
     answers = []
 
     class Msg:
@@ -509,3 +442,13 @@ def test_errors_command_says_when_the_log_starts_later_than_asked(tmp_path, monk
     asyncio.run(control.cmd_errors(narrow, SimpleNamespace(args="60")))
     assert f"В логе есть записи только с {start:%d.%m %H:%M}" in wide.answers[0] and ": 2</b>" in wide.answers[0]
     assert "В логе есть записи только с" not in narrow.answers[0] and ": 1</b>" in narrow.answers[0]
+
+
+def test_every_command_named_in_the_help_exists():
+    import re
+    import bot.__main__ as ui
+    known = {c for router in (ui.router, control.router, control.public_router, ui.userbot.router) for h in router.message.handlers
+             for f in h.filters for c in getattr(f.callback, "commands", ())}
+    shown = set(re.findall(r"(?<![\w<:/.])/([a-z_0-9]+)", ui.HELP + "\n" + control.debug_help(True)))
+    assert len(shown) > 15 and shown <= known, shown - known
+    assert {c.command for c in control.commands_for(1)} <= known

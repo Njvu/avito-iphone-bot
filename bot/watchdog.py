@@ -83,7 +83,7 @@ def late_after() -> timedelta:
     return timedelta(minutes=max(LATE_MIN, 2 * settings.check_interval_max))
 
 
-def health(status: dict, now: datetime, paused: bool, browser_until: float | None, held: bool,
+def health(status: dict, now: datetime, paused: bool, browser_until: float | None,
            started: datetime) -> tuple[str, str]:
     if browser_until and browser_until > now.timestamp():
         return "browser", f"🖥 Вход через браузер до {datetime.fromtimestamp(browser_until):%H:%M}"
@@ -93,8 +93,6 @@ def health(status: dict, now: datetime, paused: bool, browser_until: float | Non
         return "captcha", CAPTCHA_LINE
     if (status.get("pause_until") or 0) > now.timestamp():
         return "blocked", f"⏳ Авито блокирует все IP, пауза до {datetime.fromtimestamp(status['pause_until']):%H:%M}"
-    if held:
-        return "held", "🧪 Идёт тест владельца, поиск ждёт"
     since = status.get("last_check") or started
     if now - since > late_after():
         return "late", f"⚠️ Нет проверок {int((now - since).total_seconds() // 60)} мин"
@@ -219,10 +217,8 @@ class Watchdog:
             return
         status = self.monitor.status
         self.load_alert()
-        held = getattr(self.monitor, "held", None)
         paused = (self.store.get_state("paused") == "1"
-                  or float(self.store.get_state(BROWSER_PAUSE_KEY) or 0) > now.timestamp()
-                  or bool(held and held()))
+                  or float(self.store.get_state(BROWSER_PAUSE_KEY) or 0) > now.timestamp())
         if paused or waiting(status, now):
             self.quiet_at = now
         warm = now - self.started > timedelta(minutes=settings.stale_minutes)

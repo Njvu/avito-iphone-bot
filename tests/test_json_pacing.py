@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 from types import SimpleNamespace
 
 import pytest

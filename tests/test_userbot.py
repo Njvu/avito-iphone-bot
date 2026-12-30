@@ -1,13 +1,11 @@
 import asyncio
 import sqlite3
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from bot import userbot
 from bot.matching import Filters
-from bot.models import ALL_MODELS
 from bot.users import Users
 
 
@@ -87,7 +85,7 @@ class Callback:
 def store():
     db = sqlite3.connect(":memory:")
     users = Users(db)
-    userbot.setup(users, lambda: {99})
+    userbot.setup(users, lambda: {1, 99})
     yield users
     userbot.users = None
     userbot.admins = lambda: set()
@@ -99,61 +97,13 @@ def run(coro):
 
 
 def start_tester(store, uid=1):
-    from unittest import mock
-    store.set_role(uid, "tester")
-    m = Message(uid)
-    with mock.patch.object(userbot.control, "live_target", lambda: None):
-        run(userbot.cmd_start(m))
-    return m
-
-
-def test_tester_commands_and_counts(store, monkeypatch):
-    from bot.config import settings
-    monkeypatch.setattr(settings, "admin_ids", {99})
-    m = Message(99)
-    run(userbot.cmd_tester(m, SimpleNamespace(args="7", command="add_tester")))
-    assert store.get(7)["role"] == "tester"
-    assert m.bot.sent == [(7, "✅ Вам открыт доступ. Нажмите /start")]
-    m.bot.fail = True
-    run(userbot.cmd_tester(m, SimpleNamespace(args="8", command="add_tester")))
-    assert "ещё не нажимал Start" in m.answers[-1][0]
-    store.touch(7, "<Имя>", "nick")
-    store.set_paused(7, True)
-    run(userbot.cmd_testers(m))
-    assert "&lt;Имя&gt;" in m.answers[-1][0] and "@nick" in m.answers[-1][0]
-    assert "Люди с доступом" in m.answers[-1][0] and "тестер" not in m.answers[-1][0].lower()
-    assert userbot.users_line() == "👥 Пользователей: всего 2, с подпиской 0, на пробном 0, с доступом 2, на паузе 1, заблокировано 0"
-    run(userbot.cmd_tester(m, SimpleNamespace(args="7", command="remove_tester")))
-    assert store.get(7)["role"] == "guest" and "Доступ для <code>7</code> закрыт" in m.answers[-1][0]
-
-
-def test_post_buttons_block_seller_and_pause(store):
-    m = start_tester(store)
-    store.save_filters(1, Filters(cities=frozenset({"krasnodar"})))
-    kb = userbot.post_markup("42", "https://www.avito.ru/krasnodar/x_42")
-    assert kb.inline_keyboard[0][0].url.endswith("x_42") and kb.inline_keyboard[1][0].callback_data == "ub:42"
-    store.remember_offer("42", "https://www.avito.ru/user/ivan", "Иван", "u")
-    c = Callback(m, "ub:42")
-    run(userbot.cb_block_seller(c))
-    assert store.blocked_sellers(1) == [("https://www.avito.ru/user/ivan", "Иван")] and "Иван" in c.answers[-1][0]
-    store.remember_offer("43", "", "", "u")
-    c = Callback(m, "ub:43")
-    run(userbot.cb_block_seller(c))
-    assert "Не удалось" in c.answers[-1][0] and len(store.blocked_sellers(1)) == 1
-    c = Callback(m, "up:")
-    run(userbot.cb_pause(c))
-    assert store.get(1)["paused"] == 1 and "на паузе" in c.answers[-1][0]
-    run(userbot.cb_pause(Callback(m, "up:")))
-    assert store.get(1)["paused"] == 0
-    assert not m.edits or "Главное меню" in m.edits[-1][0]
-    guest = Message(77)
-    run(userbot.cb_pause(Callback(guest, "up:")))
-    assert "Бот в разработке" in guest.photos[-1][1]
+    store.touch(uid, "Имя", "user")
+    return Message(uid)
 
 
 def test_blocking_a_seller_removes_his_live_posts(store):
     m = start_tester(store)
-    store.save_filters(1, Filters(cities=frozenset({"krasnodar"})))
+    store.add_search(1, "Поиск", Filters(cities=frozenset({"krasnodar"})))
     ivan, anna = "https://www.avito.ru/user/ivan", "https://www.avito.ru/user/anna"
     for card, seller, title, mid in (("42", ivan, "Иван", 900), ("43", ivan, "Иван", 901), ("44", anna, "Анна", 902)):
         store.remember_offer(card, seller, title, "u")
@@ -169,7 +119,7 @@ def test_blocking_a_seller_removes_his_live_posts(store):
 
 def test_seller_posts_stay_for_the_cleaner_when_telegram_refuses(store):
     m = start_tester(store)
-    store.save_filters(1, Filters(cities=frozenset({"krasnodar"})))
+    store.add_search(1, "Поиск", Filters(cities=frozenset({"krasnodar"})))
     store.remember_offer("42", "https://www.avito.ru/user/ivan", "Иван", "u")
     store.add_delivery("42", 1, 900)
 
@@ -183,15 +133,6 @@ def test_seller_posts_stay_for_the_cleaner_when_telegram_refuses(store):
     assert store.blocked_sellers(1) == [("https://www.avito.ru/user/ivan", "Иван")] and store.live_deliveries("42") == {1: 900}
 
 
-def test_forged_not_that_button_is_ignored(store):
-    for data in ("un:1\n2099-01-01 00:00:00 forged", "un:" + "9" * 50, "un:555"):
-        run(userbot.cb_not_that(Callback(Message(1), data)))
-    assert userbot.users.feedback() == []
-    store.add_delivery("555", 1, 700)
-    run(userbot.cb_not_that(Callback(Message(1), "un:555")))
-    assert [row[1] for row in userbot.users.feedback()] == [1]
-
-
 def test_log_lines_cannot_be_forged():
     from logging import INFO, LogRecord
     from bot.__main__ import OneLineFormatter
@@ -200,3 +141,50 @@ def test_log_lines_cannot_be_forged():
     assert all(not line.startswith("2099") for line in text.splitlines()) and len(text.splitlines()) == 2
 
 
+def test_post_buttons_block_a_seller_and_pause(store):
+    m = start_tester(store)
+    kb = userbot.post_markup("42", "https://www.avito.ru/krasnodar/x_42")
+    assert kb.inline_keyboard[0][0].url.endswith("x_42") and kb.inline_keyboard[1][0].callback_data == "ub:42"
+    store.remember_offer("42", "https://www.avito.ru/user/ivan", "Иван", "u")
+    c = Callback(m, "ub:42")
+    run(userbot.cb_block_seller(c))
+    assert store.blocked_sellers(1) == [("https://www.avito.ru/user/ivan", "Иван")] and "Иван" in c.answers[-1][0]
+    store.remember_offer("43", "", "", "u")
+    c = Callback(m, "ub:43")
+    run(userbot.cb_block_seller(c))
+    assert "Не удалось" in c.answers[-1][0] and len(store.blocked_sellers(1)) == 1
+    c = Callback(m, "up:")
+    run(userbot.cb_pause(c))
+    assert store.get(1)["paused"] == 1 and "на паузе" in c.answers[-1][0]
+    run(userbot.cb_pause(Callback(m, "up:")))
+    assert store.get(1)["paused"] == 0
+
+
+def test_not_that_button_hides_the_find_and_ignores_forged_data(store):
+    store.remember_offer("555", "s", "Иван", "u", "iPhone 13")
+    store.add_delivery("555", 1, 700)
+    for data in ("un:1\n2099-01-01 00:00:00 forged", "un:" + "9" * 50, "un:556"):
+        run(userbot.cb_not_that(Callback(Message(1), data)))
+    assert [f["id"] for f in store.finds(1)] == ["555"]
+    run(userbot.cb_not_that(Callback(Message(1), "un:555")))
+    assert store.finds(1) == []
+
+
+def test_people_without_access_get_their_id_and_change_nothing(store):
+    stranger = Message(77)
+    run(userbot.cmd_closed(stranger))
+    shown = stranger.answers[-1][0] if stranger.answers else stranger.photos[-1][1] if stranger.photos else stranger.bot.sent[-1][1]
+    assert "77" in shown and "ADMIN_IDS" in shown and store.get(77) is None
+    store.remember_offer("42", "https://www.avito.ru/user/ivan", "Иван", "u")
+    for handler, data in ((userbot.cb_block_seller, "ub:42"), (userbot.cb_pause, "up:"), (userbot.cb_not_that, "un:42")):
+        c = Callback(stranger, data)
+        run(handler(c))
+        assert c.answers, data
+    assert store.get(77) is None and store.blocked_sellers(77) == []
+
+
+def test_app_button_exists_only_with_a_public_address(store, monkeypatch):
+    monkeypatch.setattr(userbot.settings, "webapp_url", "")
+    assert userbot.app_markup() is None and userbot.APP_LOCAL in userbot.welcome_text()
+    monkeypatch.setattr(userbot.settings, "webapp_url", "https://app.example.com/")
+    assert userbot.app_markup().inline_keyboard[0][0].web_app.url.startswith("https://app.example.com/")

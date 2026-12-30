@@ -92,7 +92,7 @@ class Users:
     def delivered(self, card_id):
         return {uid for cid, uid in self.deliveries if cid == card_id}
 
-    def remember_offer(self, card_id, seller, title, url):
+    def remember_offer(self, card_id, seller, title, url, name=""):
         self.offers[card_id] = (seller, title)
 
     def add_delivery(self, card_id, uid, message_id):
@@ -159,7 +159,6 @@ class Monitor:
     async def item_page(self, url):
         self.pages += 1
         return await self.item_html(url), time.time()
-
 
 
 def card(cid="1", price=40000, city="krasnodar"):
@@ -717,7 +716,7 @@ def test_taken_back_post_is_remembered_in_the_database_across_restarts(monkeypat
         offer(restarted, card(price=price))
     assert not m.jobs and len(f.fanout.sent) == 1
     users.set_ttl(1, 30)
-    assert users.expired(datetime.now() + timedelta(hours=1)) == [] and users.take_messages(1, datetime.now()) == []
+    assert users.expired(datetime.now() + timedelta(hours=1)) == []
     users.mark_deleted("1", 1)
     assert db.execute("SELECT deleted FROM deliveries WHERE card_id='1'").fetchone() == (2,)
 

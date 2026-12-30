@@ -1,9 +1,0 @@
-[Unit]
-Description=Monthly Playwright and Chromium update for Avito iPhone bot
-
-[Timer]
-OnCalendar=monthly
-Persistent=true
-
-[Install]
-WantedBy=timers.target

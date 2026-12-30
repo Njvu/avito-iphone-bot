@@ -9,8 +9,7 @@ from bot.catalog import MODEL_IDS
 from bot.config import settings
 from bot.evaluation import EVAL_CONDITIONS, SHORT, eval_price
 from bot.models import ALL_MODELS, LINES, canonical_model, line_models
-from bot.parser import seller_profiles
-from bot.probe import item_id
+from bot.parser import item_id, seller_profiles
 
 log = logging.getLogger(__name__)
 ADMIN_BLOCK = "заблокирован админом"

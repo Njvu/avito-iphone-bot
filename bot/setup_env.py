@@ -19,8 +19,9 @@ def main():
           "Paste a value and press Enter. Empty line keeps the current value.\n")
     answers = {
         "BOT_TOKEN": input("1) Токен бота от @BotFather / bot token: ").strip(),
-        "PROXY_URL": proxy_url(input("2) Прокси (host:port:login:password или http://…) / proxy: ")),
-        "PROXY_ROTATE_URL": input("3) Ссылка смены IP / IP rotation link: ").strip(),
+        "ADMIN_IDS": input("2) Ваш Telegram ID, бот пришлёт его в ответ на любое сообщение / your Telegram ID: ").replace(" ", ""),
+        "PROXY_URL": proxy_url(input("3) Прокси (host:port:login:password или http://…) / proxy: ")),
+        "PROXY_ROTATE_URL": input("4) Ссылка смены IP / IP rotation link: ").strip(),
     }
     for key, value in answers.items():
         if value:

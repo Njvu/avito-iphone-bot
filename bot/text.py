@@ -7,6 +7,7 @@ _LAT = re.compile(r"[a-z]")
 _WORD = re.compile(r"[a-zа-яё]+")
 _LATIN_WORDS = {"iphone", "pro", "max", "plus", "mini", "air", "face", "id", "icloud", "esim", "sim",
                 "gb", "tb", "apple", "promax", "trade", "in"}
+BOT_TOKEN = re.compile(r"(?<!\d)\d{6,12}:[A-Za-z0-9_-]{30,}")
 MAX_DIGITS = 15
 MAX_NUMBER = 10 ** MAX_DIGITS - 1
 
@@ -47,3 +48,7 @@ def chunk_lines(lines: list[str], limit: int = 3800) -> list[str]:
             cur = ""
         cur = f"{cur}\n{line}" if cur else line
     return chunks + [cur] if cur else chunks
+
+
+def redact(text: str) -> str:
+    return BOT_TOKEN.sub("[скрыто]", text)

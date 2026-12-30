@@ -3,7 +3,6 @@ from datetime import datetime
 from bot.damage import inspect_damage
 from bot.models import detect_phone, reject_reason
 from bot.parser import parse_age
-from bot.tunnel import parse_url
 
 TITLE = "iPhone 13, 128 ГБ, SIM + eSIM"
 
@@ -78,8 +77,3 @@ def test_parse_age_dates_with_year_and_time():
     assert parse_age("2 года назад", now) == 2 * 8760
 
 
-def test_tunnel_ignores_api_host_in_errors():
-    line = ('2026-10-17T06:31:54Z ERR Failed to request quick Tunnel error="Post \\"https://api.trycloudflare.com/tunnel\\": '
-            'dial tcp: lookup api.trycloudflare.com: no such host"')
-    assert parse_url(line) is None
-    assert parse_url("INF |  https://quiet-river-bold-moon.trycloudflare.com  |") == "https://quiet-river-bold-moon.trycloudflare.com"

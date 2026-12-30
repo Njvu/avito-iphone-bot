@@ -3,7 +3,7 @@ from collections import deque
 
 import bot.monitor as mon
 from bot.config import settings
-from test_lanes import L1, cities, lanes, second, spin
+from test_lanes import L1, cities, lanes, second, spin  # noqa: F401
 
 
 def refused(state, browser, refusals, answers=20):

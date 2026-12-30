@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 
 from bot.db import Store
-from bot.models import ALL_MODELS
 
 
 def test_sent_dup_checked(tmp_path):

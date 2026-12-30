@@ -1,9 +1,12 @@
 import hashlib
 import hmac
 import json
+import logging
+import os
 import sqlite3
 import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -11,11 +14,10 @@ import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 
 from bot import db as db_schema
-from bot import control, userbot, webapp
+from bot import clean, userbot, webapp
 from bot.config import settings
 from bot.market import Market
 from bot.matching import CITIES, Filters
-from bot.stock import Stock
 from bot.users import Users
 
 TOKEN = "123:secret"
@@ -52,12 +54,12 @@ async def api(monkeypatch):
     db = sqlite3.connect(":memory:")
     db.executescript(db_schema.SCHEMA)
     users = Users(db)
-    userbot.setup(users, lambda: {99})
-    monkeypatch.setattr(control, "is_admin", lambda uid: uid in userbot.admins())
+    monkeypatch.setattr(settings, "admin_ids", {99})
+    monkeypatch.setattr(settings, "webapp_url", "https://app.example.com/")
+    userbot.setup(users, lambda: {1, 2, 99})
     for uid in (1, 2):
         users.touch(uid, "", "")
-        users.set_role(uid, "tester")
-    app = webapp.WebApp(FakeBot(), Market(db, CITIES, "Краснодар"), Stock(db))
+    app = webapp.WebApp(FakeBot(), Market(db, CITIES, "Краснодар"))
     client = TestClient(TestServer(app.app))
     await client.start_server()
     yield client, app, db
@@ -80,162 +82,6 @@ async def test_bad_signature_expired_and_missing_login_are_refused(api):
     assert (await client.get("/api/me", headers={"Authorization": f"tma {forged}"})).status == 401
     good = await client.get("/api/me", headers=head())
     assert good.status == 200 and (await good.json())["id"] == 1
-
-
-@pytest.mark.asyncio
-async def test_guests_see_only_the_closed_screen(api):
-    client, _, _ = api
-    me = await (await client.get("/api/me", headers=head(3))).json()
-    assert me["access"] is False and me["receives"] is False and me["role_title"] == "Без доступа"
-    assert "Бот в разработке" in me["closed_text"] and "<" not in me["closed_text"] and "ID: 3" in me["closed_text"]
-    assert me["closed_text"].startswith("Бот в разработке") and me["blocked"] is False
-    assert (await client.post("/api/access-request", headers=head(3), json={})).status in (403, 404, 405)
-    assert (await client.get("/api/options", headers=head(3))).status == 200
-    for path in ("/api/searches", "/api/stock", "/api/blocked", "/api/market?model=13+Pro", "/api/deals", "/api/admin/overview"):
-        assert (await client.get(path, headers=head(3))).status == 403, path
-    assert (await client.post("/api/searches", headers=head(3), json={"filters": FILTERS})).status == 403
-    assert userbot.users.searches(3) == []
-
-
-@pytest.mark.asyncio
-async def test_access_opened_in_chat_opens_the_app(api):
-    client, _, _ = api
-    assert (await client.get("/api/searches", headers=head(3))).status == 403
-    userbot.users.set_role(3, "tester")
-    assert (await client.get("/api/searches", headers=head(3))).status == 200
-    userbot.users.set_role(3, "guest")
-    assert (await client.get("/api/searches", headers=head(3))).status == 403
-
-
-@pytest.mark.asyncio
-async def test_me_has_only_what_the_app_needs(api):
-    client, _, _ = api
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert set(me) == {"id", "name", "access", "closed_text", "receives", "paused", "ttl", "quiet", "today", "total", "limits",
-                       "admin", "role_title", "sub", "trial", "sales_open", "sub_soon", "payments_on", "test_payments", "kassa",
-                       "offer_url", "consent", "sale_until", "plans", "plan_title", "plan_scope", "city", "referral", "support", "blocked", "support_unread"}
-    assert me["limits"] == {"searches": 1, "cities": 1, "note": "Один поиск по вашему городу"}
-    assert me["plan_scope"] == "один поиск по выбранному городу" and me["access"] and me["receives"] and me["closed_text"] == ""
-
-
-@pytest.mark.asyncio
-async def test_invited_access_end_date_is_inside_sub(api):
-    client, _, _ = api
-    userbot.users.grant(1, 5, datetime.now())
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["sub"]["status"] == "tester" and me["sub"]["ends_at"] and (me["sub"]["days_left"], me["sub"]["hours_left"]) == (5, 120)
-    forever = (await (await client.get("/api/me", headers=head(2))).json())["sub"]
-    assert forever["status"] == "tester" and forever["ends_at"] is None
-
-
-@pytest.mark.asyncio
-async def test_subscription_is_soon_for_people_and_testers_while_sales_are_closed(api):
-    client, _, _ = api
-    userbot.users.touch(99, "", "")
-    userbot.billing.set_price("week", 500)
-    userbot.billing.set_trial_hours(24)
-    tester = await (await client.get("/api/me", headers=head())).json()
-    admin = await (await client.get("/api/me", headers=head(99))).json()
-    assert tester["sub_soon"] and not tester["sales_open"] and not tester["trial"]["available"]
-    assert not admin["sub_soon"] and admin["sales_open"]
-    for path, body in (("/api/trial", {}), ("/api/promo", {"code": "START"}), ("/api/invoice", {"plan": "week"})):
-        answer = await client.post(path, headers=head(), json=body)
-        assert answer.status == 400, path
-        if path != "/api/invoice":
-            assert (await answer.json())["error"] == "Оплата скоро появится", path
-    assert userbot.billing.get(1) is None
-    userbot.billing.set_sales_open(True)
-    opened = await (await client.get("/api/me", headers=head())).json()
-    assert not opened["sub_soon"] and opened["sales_open"] and opened["trial"]["available"]
-    assert (await client.post("/api/trial", headers=head(), json={})).status == 200 and userbot.billing.get(1)
-
-
-@pytest.mark.asyncio
-async def test_blocked_user_is_refused(api):
-    client, _, _ = api
-    userbot.users.set_role(1, "blocked")
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["access"] is False and me["role_title"] == "Заблокирован" and "Доступ к боту закрыт" in me["closed_text"]
-    assert me["blocked"] is True and me["closed_text"].startswith("Доступ к боту закрыт")
-    assert (await client.get("/api/stock", headers=head())).status == 403
-
-
-@pytest.mark.asyncio
-async def test_search_is_saved_validated_limited_and_private(api):
-    client, _, _ = api
-    for broken in ({**FILTERS, "cities": []}, {**FILTERS, "models": ["Nokia"]}, {**FILTERS, "price_min": 9, "price_max": 1},
-                   {**FILTERS, "price_min": -5}, {**FILTERS, "profit_pct": 95}, {**FILTERS, "send_photos": "no"},
-                   {**FILTERS, "drop_depth": 100}, {**FILTERS, "exclude_words": "а"}):
-        assert (await client.post("/api/searches", headers=head(), json={"filters": broken})).status == 400, broken
-    assert userbot.users.searches(1) == [] and userbot.users.city(1) is None
-    made = await client.post("/api/searches", headers=head(), json={"name": "Мой", "filters": FILTERS})
-    assert made.status == 200
-    sid = (await made.json())["id"]
-    saved = (await (await client.get("/api/searches", headers=head())).json())
-    shown = saved["items"][0]["filters"]
-    assert saved["limit"] == 1 and shown["exclude_words"] == ["витрина", "ремонт"] and shown["drop_depth"] == 500
-    assert shown["esim_only_ok"] is False and shown["drops_only"] is True and shown["compare_market"] is True
-    assert not {"limits", "allowed", "battery_min", "faceid_required", "icloud_required"} & set(shown)
-    assert userbot.users.get(1)["onboarded"] == 1
-    assert (await client.delete(f"/api/searches/{sid}", headers=head(2))).status == 404
-    assert (await client.put(f"/api/searches/{sid}", headers=head(2), json={"name": "x", "filters": FILTERS})).status == 404
-    assert userbot.users.city(2) is None
-    over = await client.post("/api/searches", headers=head(), json={"filters": FILTERS})
-    assert over.status == 400 and (await over.json())["error"] == "Доступен один поиск — измените текущий"
-    assert len(userbot.users.searches(1)) == 1
-    assert (await client.post("/api/searches", headers=head(2), json={"filters": FILTERS})).status == 200
-    assert (await (await client.get("/api/searches", headers=head(99))).json())["limit"] == 1
-    assert (await client.post("/api/searches", headers=head(99), json={"filters": FILTERS})).status == 200
-    over = await client.post("/api/searches", headers=head(99), json={"filters": FILTERS})
-    assert over.status == 400 and (await over.json())["error"] == "Доступен один поиск — измените текущий"
-    assert len(userbot.users.searches(99)) == 1
-
-
-@pytest.mark.asyncio
-async def test_stock_flow_and_other_people_cannot_touch_it(api):
-    client, _, db = api
-    item = {"title": "iPhone 13 Pro", "model": "13 Pro", "storage_gb": 128, "buy_price": 30000, "status": "stock", "imei": "35 076643-0875825"}
-    item_id = (await (await client.post("/api/stock", headers=head(), json=item)).json())["id"]
-    assert (await client.post(f"/api/stock/{item_id}/repairs", headers=head(), json={"amount": 400, "comment": "Плёнка"})).status == 200
-    assert (await client.post(f"/api/stock/{item_id}/repairs", headers=head(), json={"amount": 600, "comment": "Замена АКБ"})).status == 200
-    for bad in ({"amount": 0}, {"amount": -5}, {"amount": "100"}, {"amount": 100, "comment": 5}):
-        assert (await client.post(f"/api/stock/{item_id}/repairs", headers=head(), json=bad)).status == 400, bad
-    assert (await client.post(f"/api/stock/{item_id}/repairs", headers=head(2), json={"amount": 100})).status == 404
-    listed = (await (await client.get("/api/stock", headers=head())).json())["items"][0]
-    assert listed["imei"] == "350766430875825" and listed["extra_cost"] == 1000
-    assert [(r["amount"], r["comment"]) for r in listed["repairs"]] == [(400, "Плёнка"), (600, "Замена АКБ")]
-    first = listed["repairs"][0]["id"]
-    assert (await client.delete(f"/api/stock/{item_id}/repairs/{first}", headers=head(2))).status == 404
-    assert (await client.delete(f"/api/stock/{item_id}/repairs/{first}", headers=head())).status == 200
-    assert (await client.post(f"/api/stock/{item_id}/repairs", headers=head(), json={"amount": 400, "comment": "Плёнка"})).status == 200
-    db.execute("INSERT INTO listings(id, url, model, storage_gb, price, region, clean, seller, seen_at) "
-               "VALUES('1','u','13 Pro',128,90000,'Краснодар',1,'',?)", (datetime.now().isoformat(),))
-    db.executemany("INSERT INTO avito_eval VALUES(?,?,?,?,?,?)", [("13 Pro", 128, "Хорошее", 36000, 44000, datetime.now().isoformat()),
-                                                                  ("13 Pro", 128, "Отличное", 46000, 50000, datetime.now().isoformat())])
-    data = await (await client.get("/api/stock", headers=head())).json()
-    assert data["summary"]["money"] == 31000 and data["summary"]["market_value"] == 40000 and data["summary"]["market_count"] == 1
-    graded = await (await client.post("/api/stock", headers=head(), json={**item, "grade": "excellent"})).json()
-    data = await (await client.get("/api/stock", headers=head())).json()
-    assert data["summary"]["market_value"] == 88000 and data["summary"]["market_count"] == 2 and data["summary"]["count"] == 2
-    assert (await client.delete(f"/api/stock/{graded['id']}", headers=head())).status == 200
-    assert (await (await client.get("/api/stock", headers=head(2))).json())["items"] == []
-    assert (await client.post(f"/api/stock/{item_id}/sell", headers=head(2), json={"price": 1})).status == 404
-    assert (await client.delete(f"/api/stock/{item_id}", headers=head(2))).status == 404
-    assert (await client.post(f"/api/stock/{item_id}/sell", headers=head(), json={"price": 41000})).status == 200
-    deals = await (await client.get("/api/deals?period=month", headers=head())).json()
-    assert deals["profit"] == 10000 and deals["count"] == 1 and deals["roi"] == 32
-    for bad in ({**item, "buy_price": -1}, {**item, "status": "sold"}, {**item, "title": " "}, {**item, "model": "x"},
-                {**item, "imei": "12345"}, {**item, "imei": "35076643087582a"}, {**item, "imei": 350766430875825},
-                {**item, "sim": "nano"}, {**item, "sim": ["esim"]}, {**item, "grade": "new"}, {**item, "grade": {"x": 1}}):
-        assert (await client.post("/api/stock", headers=head(), json=bad)).status == 400
-    with_sim = await (await client.post("/api/stock", headers=head(), json={**item, "sim": "esim", "grade": "fair"})).json()
-    assert (await client.put(f"/api/stock/{with_sim['id']}", headers=head(), json={**item, "sim": "dual", "grade": "good"})).status == 200
-    stored = {i["id"]: (i["sim"], i["grade"]) for i in (await (await client.get("/api/stock", headers=head())).json())["items"]}
-    assert stored == {item_id: ("", ""), with_sim["id"]: ("dual", "good")}
-    sims = (await (await client.get("/api/options", headers=head())).json())["sims"]
-    assert [s["key"] for s in sims] == ["sim", "sim_esim", "esim", "dual"] and sims[1]["title"] == "SIM + eSIM"
-    grades = (await (await client.get("/api/options", headers=head())).json())["grades"]
-    assert [g["title"] for g in grades] == ["Удовлетворительное", "Хорошее", "Отличное"]
 
 
 @pytest.mark.asyncio
@@ -289,24 +135,6 @@ async def test_settings_and_market(api):
     assert terabyte["storage"] == 1024 and [(r["min"], r["city"]) for r in terabyte["avito"]] == [(50000, "Москва")]
     nearest = await (await client.get("/api/market?model=13+Pro&storage=512", headers=head())).json()
     assert nearest["storage"] == 256 and nearest["city"] == "krasnodar" and nearest["history"] and nearest["avito"][0]["min"] == 41000
-
-
-@pytest.mark.asyncio
-async def test_app_offers_two_cities_and_takes_the_new_ones(api):
-    client, _, _ = api
-    options = await (await client.get("/api/options", headers=head())).json()
-    assert options["cities"] == [{"key": "krasnodar", "title": "Краснодар"}, {"key": "moskva", "title": "Москва"}]
-    assert (await client.post("/api/city", headers=head(), json={"city": "moskva"})).status == 200
-    assert userbot.users.city(1) == "moskva"
-    assert (await client.post("/api/city", headers=head(), json={"city": "moskva_i_mo"})).status == 400
-    assert (await client.post("/api/city", headers=head(), json={"city": "sankt-peterburg"})).status == 400
-    assert (await client.post("/api/city", headers=head(), json={"city": "stavropol"})).status == 400
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["city"] == "moskva"
-    made = await client.post("/api/searches", headers=head(), json={"filters": {**FILTERS, "cities": ["krasnodar", "moskva"]}})
-    assert made.status == 200 and userbot.users.searches(1)[0]["filters"].cities == {"moskva"}
-    market = await (await client.get("/api/market?model=13+Pro&storage=128&city=moskva", headers=head())).json()
-    assert market["city_title"] == "Москва" and [o["city"] for o in market["others"]] == ["krasnodar"]
 
 
 def market_db() -> sqlite3.Connection:
@@ -396,16 +224,6 @@ def test_filters_round_trip_and_new_settings():
 
 
 @pytest.mark.asyncio
-async def test_tester_and_admin_see_who_they_are(api):
-    client, _, _ = api
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["role_title"] == "С доступом" and me["limits"]["searches"] == 1 and me["admin"] is False
-    admin = await (await client.get("/api/me", headers=head(99))).json()
-    assert admin["role_title"] == "Админ" and admin["admin"] is True and admin["access"] is True
-    assert admin["limits"] == me["limits"] == {"searches": 1, "cities": 1, "note": "Один поиск по вашему городу"}
-
-
-@pytest.mark.asyncio
 async def test_page_links_files_by_version_and_is_never_cached(api):
     client, _, _ = api
     response = await client.get("/?v=1")
@@ -442,32 +260,9 @@ async def test_too_many_requests_are_slowed_down(api):
 
 
 @pytest.mark.asyncio
-async def test_stock_has_a_limit_per_person(api, monkeypatch):
-    client, _, _ = api
-    await client.get("/api/me", headers=head())
-    monkeypatch.setattr(webapp, "MAX_STOCK", 2)
-    item = {"title": "Телефон", "buy_price": 1000}
-    statuses = [(await client.post("/api/stock", headers=head(), json=item)).status for _ in range(3)]
-    assert statuses == [200, 200, 400]
-
-
-@pytest.mark.asyncio
 async def test_api_answers_are_never_cached(api):
     client, _, _ = api
     assert (await client.get("/api/me", headers=head())).headers["Cache-Control"] == "no-store"
-
-
-@pytest.mark.asyncio
-async def test_editing_a_sold_item_in_the_app_keeps_the_sale(api):
-    client, _, _ = api
-    item = {"title": "iPhone 13 Pro", "model": "13 Pro", "storage_gb": 128, "buy_price": 30000}
-    item_id = (await (await client.post("/api/stock", headers=head(), json=item)).json())["id"]
-    assert (await client.post(f"/api/stock/{item_id}/sell", headers=head(), json={"price": 41000})).status == 200
-    edit = {**item, "title": "Синий 13 Pro", "note": "без коробки"}
-    assert (await client.put(f"/api/stock/{item_id}", headers=head(), json=edit)).status == 200
-    edited = (await (await client.get("/api/stock", headers=head())).json())["items"][0]
-    assert edited["status"] == "sold" and edited["sold_price"] == 41000 and edited["title"] == "Синий 13 Pro"
-    assert edited["note"] == "без коробки" and (await (await client.get("/api/deals?period=all", headers=head())).json())["count"] == 1
 
 
 def _priced_market(tmp_path):
@@ -582,330 +377,12 @@ async def test_search_preview_does_not_use_up_the_change_limit(api):
     assert statuses == [200, 200, 429]
 
 
-@pytest.mark.asyncio
-async def test_sale_price_is_fixed_in_place_and_keeps_the_sale_date(api):
-    client, _, db = api
-    item = {"title": "iPhone 13 Pro", "model": "13 Pro", "storage_gb": 128, "buy_price": 30000}
-    item_id = (await (await client.post("/api/stock", headers=head(), json=item)).json())["id"]
-    assert (await client.post(f"/api/stock/{item_id}/sell", headers=head(), json={"price": 41000})).status == 200
-    db.execute("UPDATE stock_items SET sold_at='2026-10-05T12:00:00' WHERE id=?", (item_id,))
-    assert (await (await client.get("/api/deals?period=all", headers=head())).json())["profit"] == 11000
-    for bad in (-1, "40000", 1.5, True):
-        assert (await client.put(f"/api/stock/{item_id}", headers=head(), json={**item, "sold_price": bad})).status == 400, bad
-    assert (await client.put(f"/api/stock/{item_id}", headers=head(), json={**item, "sold_price": 39000})).status == 200
-    deals = await (await client.get("/api/deals?period=all", headers=head())).json()
-    assert deals["profit"] == 9000 and deals["turnover"] == 39000 and deals["step"] == "month"
-    assert deals["items"][0]["sold_at"] == "2026-10-05T12:00:00" and deals["chart"] == [{"day": "2026-10", "profit": 9000}]
-    assert (await client.put(f"/api/stock/{item_id}", headers=head(), json={**item, "note": "без чека"})).status == 200
-    assert (await (await client.get("/api/deals?period=all", headers=head())).json())["profit"] == 9000
-    held = (await (await client.post("/api/stock", headers=head(), json=item)).json())["id"]
-    assert (await client.put(f"/api/stock/{held}", headers=head(), json={**item, "sold_price": 50000})).status == 200
-    stored = {i["id"]: (i["status"], i["sold_price"]) for i in (await (await client.get("/api/stock", headers=head())).json())["items"]}
-    assert stored == {item_id: ("sold", 39000), held: ("stock", None)}
-    assert (await client.put(f"/api/stock/{item_id}", headers=head(2), json={**item, "sold_price": 1})).status == 404
-
-
-@pytest.mark.asyncio
-async def test_purchase_price_is_required_but_zero_is_allowed(api):
-    client, _, _ = api
-    for body in ({"title": "Телефон"}, {"title": "Телефон", "buy_price": ""}, {"title": "Телефон", "buy_price": None}):
-        answer = await client.post("/api/stock", headers=head(), json=body)
-        assert answer.status == 400 and (await answer.json())["error"] == "Укажите цену покупки", body
-    gift = await client.post("/api/stock", headers=head(), json={"title": "Подарок", "buy_price": 0})
-    assert gift.status == 200
-    gift_id = (await gift.json())["id"]
-    answer = await client.put(f"/api/stock/{gift_id}", headers=head(), json={"title": "Подарок"})
-    assert answer.status == 400 and (await answer.json())["error"] == "Укажите цену покупки"
-    assert [i["buy_price"] for i in (await (await client.get("/api/stock", headers=head())).json())["items"]] == [0]
-
-
-@pytest.mark.asyncio
-async def test_imei_check_digit_and_duplicate_warning(api):
-    client, _, db = api
-    item = {"title": "iPhone 13", "model": "13", "storage_gb": 128, "buy_price": 30000}
-    for typo in ("350766430875826", "35 076643-0875826", "111111111111111"):
-        answer = await client.post("/api/stock", headers=head(), json={**item, "imei": typo})
-        assert answer.status == 400 and (await answer.json())["error"] == "IMEI не сходится: проверьте цифры", typo
-    first = await client.post("/api/stock", headers=head(), json={**item, "title": "Первый", "imei": "35 076643-0875825"})
-    assert first.status == 200
-    first = await first.json()
-    assert "warning" not in first
-    second = await client.post("/api/stock", headers=head(), json={**item, "title": "Второй", "imei": "350766430875825"})
-    assert second.status == 200
-    second = await second.json()
-    assert second["warning"] == "Такой IMEI уже на складе: «Первый»"
-    other = await (await client.post("/api/stock", headers=head(2), json={**item, "imei": "350766430875825"})).json()
-    assert "warning" not in other
-    edit = await client.put(f"/api/stock/{first['id']}", headers=head(), json={**item, "title": "Первый", "imei": "350766430875825"})
-    assert edit.status == 200 and await edit.json() == {"ok": True, "warning": "Такой IMEI уже на складе: «Второй»"}
-    assert (await client.post(f"/api/stock/{first['id']}/sell", headers=head(), json={"price": 40000})).status == 200
-    assert (await client.delete(f"/api/stock/{second['id']}", headers=head())).status == 200
-    third = await (await client.post("/api/stock", headers=head(), json={**item, "imei": "350766430875825"})).json()
-    assert "warning" not in third
-    edit = await client.put(f"/api/stock/{first['id']}", headers=head(), json={**item, "title": "Первый", "imei": "350766430875825"})
-    assert edit.status == 200 and await edit.json() == {"ok": True}
-    db.execute("INSERT INTO stock_items(user_id, title, buy_price, bought_at, imei) VALUES(1, 'Старый', 5000, '2026-11-01T10:00:00', '111111111111111')")
-    legacy = db.execute("SELECT MAX(id) FROM stock_items").fetchone()[0]
-    assert (await client.put(f"/api/stock/{legacy}", headers=head(), json={**item, "title": "Старый", "imei": "111 111 111 111 111"})).status == 200
-    answer = await client.put(f"/api/stock/{legacy}", headers=head(), json={**item, "title": "Старый", "imei": "111111111111112"})
-    assert answer.status == 400 and (await answer.json())["error"] == "IMEI не сходится: проверьте цифры"
-    assert (await client.put(f"/api/stock/{legacy}", headers=head(), json={**item, "title": "Старый", "imei": ""})).status == 200
-    assert (await client.put(f"/api/stock/{legacy}", headers=head(), json={**item, "title": "Старый", "imei": "111111111111111"})).status == 400
-
-
-@pytest.mark.asyncio
-async def test_me_offers_one_plan_with_prices_and_the_city(api):
-    client, _, _ = api
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["plans"] == [{"code": "day", "title": "1 день", "days": 1, "price": 49, "old_price": None}, {"code": "week", "title": "1 неделя", "days": 7, "price": 159, "old_price": None},
-                           {"code": "month", "title": "1 месяц", "days": 30, "price": 299, "old_price": None}]
-    assert me["sale_until"] is None
-    assert me["plan_title"] == "Поиск объявлений" and me["city"] is None
-    assert not any(key in me["sub"] for key in ("tier", "tier_title", "tier_fixed"))
-    userbot.users.set_city(1, "moskva")
-    assert (await (await client.get("/api/me", headers=head())).json())["city"] == "moskva"
-
-
-@pytest.mark.asyncio
-async def test_city_is_saved_and_unknown_city_is_refused(api):
-    client, _, _ = api
-    saved = await client.post("/api/city", headers=head(), json={"city": "moskva"})
-    assert saved.status == 200 and userbot.users.city(1) == "moskva"
-    assert (await (await client.get("/api/me", headers=head())).json())["city"] == "moskva"
-    for bad in ({"city": "moscow"}, {"city": ""}, {"city": None}, {"city": ["krasnodar"]}, {}):
-        answer = await client.post("/api/city", headers=head(), json=bad)
-        assert answer.status == 400, bad
-    assert userbot.users.city(1) == "moskva" and userbot.users.city(2) is None
-
-
-@pytest.mark.asyncio
-async def test_invoice_takes_plan_and_promo_and_refuses_an_unknown_term(api, monkeypatch):
-    client, _, _ = api
-    links = []
-
-    async def link(bot, uid, plan, promo):
-        links.append((uid, plan, promo))
-        return "https://t.me/invoice/x"
-
-    monkeypatch.setattr(userbot, "invoice_link", link)
-    monkeypatch.setattr(settings, "payment_currency", "XTR")
-    userbot.billing.set_sales_open(True)
-    ok = await client.post("/api/invoice", headers=head(), json={"plan": "week", "promo": None, "offer": True})
-    assert ok.status == 200 and (await ok.json()) == {"link": "https://t.me/invoice/x"} and links == [(1, "week", "")]
-    for body in ({"plan": "two"}, {"plan": "forever"}, {"plan": None}, {"plan": ["week"]}, {"tier": "pro"}):
-        answer = await client.post("/api/invoice", headers=head(), json={**body, "offer": True})
-        assert answer.status == 400 and (await answer.json())["error"] == "Проверьте срок", body
-    assert links == [(1, "week", "")]
-
-
-@pytest.mark.asyncio
-async def test_invoice_needs_the_offer_and_records_the_acceptance(api, monkeypatch):
-    client, _, db = api
-    links = []
-
-    async def link(bot, uid, plan, promo):
-        links.append(uid)
-        return "https://t.me/invoice/x"
-
-    monkeypatch.setattr(userbot, "invoice_link", link)
-    monkeypatch.setattr(settings, "payment_currency", "XTR")
-    userbot.billing.set_sales_open(True)
-    for body in ({"plan": "week"}, {"plan": "week", "offer": False}, {"plan": "week", "offer": "yes"}, {"plan": "week", "offer": 1}):
-        answer = await client.post("/api/invoice", headers=head(), json=body)
-        assert answer.status == 400 and (await answer.json())["error"] == "Примите условия оферты", body
-    assert links == [] and db.execute("SELECT offer_at FROM users WHERE id=1").fetchone()[0] is None
-    ok = await client.post("/api/invoice", headers=head(), json={"plan": "week", "offer": True})
-    assert ok.status == 200 and links == [1]
-    assert datetime.fromisoformat(db.execute("SELECT offer_at FROM users WHERE id=1").fetchone()[0]) <= datetime.now()
-    assert db.execute("SELECT offer_at FROM users WHERE id=2").fetchone()[0] is None
-
-
-@pytest.mark.asyncio
-async def test_old_price_is_shown_only_when_higher_and_reaches_the_app_and_info(api):
-    client, _, _ = api
-    b = userbot.billing
-    assert b.old_price("month") is None
-    b.set_old_price("month", 449)
-    assert b.old_price("month") == 449 and b.price("month") == 299
-    b.set_old_price("week", 159)
-    b.set_old_price("day", 10)
-    b.set_old_price("two", 999)
-    assert b.old_price("week") is None and b.old_price("day") is None and b.old_price("two") is None and b.setting("old_price_two") is None
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert {p["code"]: p["old_price"] for p in me["plans"]} == {"day": None, "week": None, "month": 449}
-    assert {p["code"]: p["price"] for p in me["plans"]}["month"] == 299
-    info = await (await client.get("/info")).text()
-    assert "<s>449 ₽</s>" in info and "299 ₽" in info and "<s>159" not in info
-    b.set_old_price("month", None)
-    assert b.old_price("month") is None and b.setting("old_price_month") is None
-    assert "<s>" not in await (await client.get("/info")).text()
-
-
-@pytest.mark.asyncio
-async def test_sale_ends_at_sale_until_and_the_price_returns(api, monkeypatch):
-    client, _, _ = api
-    b = userbot.billing
-    b.set_price("month", 349)
-    b.set_old_price("month", 449)
-    b.set_sale_until(datetime(2027, 1, 1))
-    assert b.sale_until() == datetime(2027, 1, 1)
-    before, after = datetime(2026, 12, 31, 23, 59), datetime(2027, 1, 1)
-    assert (b.price("month", before), b.old_price("month", before)) == (349, 449)
-    assert (b.price("month", after), b.old_price("month", after)) == (449, None)
-    assert b.price("week", after) == b.base_price("week") and b.final_price("month", "", 1, after) == 449
-    assert b.sale_label_until(before) == "2027-01-01T00:00:00" and b.sale_label_until(after) is None
-    monkeypatch.setattr(userbot, "datetime", type("D", (datetime,), {"now": staticmethod(lambda: before)}))
-    userbot.billing.set_sales_open(True)
-    monkeypatch.setattr(settings, "payment_currency", "RUB")
-    payload = "sub:month:search:"
-    assert userbot.checkout_error(1, payload, 34900, "RUB") is None
-    monkeypatch.setattr(userbot, "datetime", type("D", (datetime,), {"now": staticmethod(lambda: after)}))
-    assert userbot.checkout_error(1, payload, 34900, "RUB") == userbot.PRICE_CHANGED
-    assert userbot.checkout_error(1, payload, 44900, "RUB") is None
-    b.set_sale_until(None)
-    assert b.sale_until() is None and b.old_price("month", after) == 449 and b.price("month", after) == 349
-
-
-@pytest.mark.asyncio
-async def test_sale_label_reaches_the_app_and_the_public_pages(api):
-    client, _, _ = api
-    b = userbot.billing
-    b.set_old_price("month", 449)
-    b.set_sale_until(datetime.now() + timedelta(days=3))
-    me = await (await client.get("/api/me", headers=head())).json()
-    assert me["sale_until"] and "Акция до" in await (await client.get("/info")).text()
-    b.set_sale_until(datetime(2099, 1, 1))
-    assert "Акция до 1 января" in await (await client.get("/info")).text()
-    b.set_sale_until(datetime.now() - timedelta(days=1))
-    me = await (await client.get("/api/me", headers=head())).json()
-    info = await (await client.get("/info")).text()
-    assert me["sale_until"] is None and "Акция" not in info and "<s>" not in info and "449 ₽" in info
-
-
-@pytest.mark.asyncio
-async def test_home_without_version_is_the_public_info_page_and_with_it_the_app(api, monkeypatch):
-    client, _, _ = api
-    monkeypatch.setattr(settings, "seller_name", "Иванов Иван Иванович")
-    monkeypatch.setattr(settings, "contact_email", "help@example.test")
-    plain = await client.get("/")
-    text = await plain.text()
-    assert plain.status == 200 and "Иванов Иван Иванович" in text and "49 ₽" in text and 'src="info.js"' in text and 'id="app"' not in text
-    assert "telegram-web-app.js" in text and "<script>" not in text
-    assert await (await client.get("/info")).text() == text
-    app = await (await client.get("/?v=1")).text()
-    assert 'id="app"' in app and "app.js?v=" in app
-    assert (await client.get("/info.js")).status == 200
-    page = await (await client.get("/info")).text()
-    assert "до 10 рабочих дней" in page and "тем же способом" in page and "на e-mail help@example.test" in page
-    assert "статье 782" in page and "статье 32" in page and "разделе 6" in page and "не возвращаются" not in page
-
-
-@pytest.mark.asyncio
-async def test_admin_sales_lists_the_old_price(api, monkeypatch):
-    client, _, _ = api
-    monkeypatch.setattr(settings, "admin_ids", {99})
-    await client.get("/api/me", headers=head(99))
-    userbot.billing.set_old_price("month", 449)
-    sales = await (await client.get("/api/admin/sales", headers=head(99))).json()
-    assert {p["code"]: p["old_price"] for p in sales["plans"]} == {"day": None, "week": None, "month": 449}
-
-
-@pytest.mark.asyncio
-async def test_searching_needs_a_subscription_or_access_but_deleting_does_not(api):
-    client, _, _ = api
-    userbot.billing.set_sales_open(True)
-    userbot.users.touch(7, "", "")
-    assert not userbot.receives(7)
-    refused = await client.post("/api/searches", headers=head(7), json={"filters": FILTERS})
-    assert refused.status == 400 and (await refused.json())["error"] == "Поиск объявлений доступен по подписке"
-    assert userbot.users.searches(7) == []
-    sid = userbot.users.add_search(7, "Старый", Filters())
-    changed = await client.put(f"/api/searches/{sid}", headers=head(7), json={"name": "Новый", "filters": FILTERS})
-    assert changed.status == 400 and (await changed.json())["error"] == "Поиск объявлений доступен по подписке"
-    assert userbot.users.searches(7)[0]["name"] == "Старый"
-    assert (await client.post(f"/api/searches/{sid}/active", headers=head(7), json={"active": False})).status == 200
-    assert (await client.delete(f"/api/searches/{sid}", headers=head(7))).status == 200
-    assert userbot.users.searches(7) == []
-    userbot.billing.grant(7, 7, 99, datetime.now())
-    assert userbot.receives(7)
-    made = await client.post("/api/searches", headers=head(7), json={"filters": FILTERS})
-    assert made.status == 200
-    assert (await client.put(f"/api/searches/{(await made.json())['id']}", headers=head(7), json={"name": "Ок", "filters": FILTERS})).status == 200
-
-
-@pytest.mark.asyncio
-async def test_sales_prices_are_one_per_term_and_a_tier_is_refused(api, monkeypatch):
-    client, _, _ = api
-    monkeypatch.setattr(settings, "admin_ids", {99})
-    await client.get("/api/me", headers=head(99))
-    h = head(99)
-    sales = await (await client.get("/api/admin/sales", headers=h)).json()
-    assert sales["plan_title"] == "Поиск объявлений" and "tiers" not in sales
-    assert [(p["code"], p["price"]) for p in sales["plans"]] == [("day", 49), ("week", 159), ("month", 299)]
-    changed = await client.post("/api/admin/sales", headers=h, json={"prices": [{"plan": "week", "rub": 199}, {"plan": "month", "rub": 349}]})
-    assert changed.status == 200 and [p["price"] for p in (await changed.json())["plans"]] == [49, 199, 349]
-    assert userbot.billing.price("week") == 199
-    for bad in ([{"plan": "week", "tier": "pro", "rub": 300}], [{"plan": "two", "rub": 300}], [{"tier": "base", "rub": 300}],
-                [{"plan": "day", "rub": 1}] * 4, [{"plan": "day", "rub": 0}], [{"plan": 5, "rub": 10}]):
-        answer = await client.post("/api/admin/sales", headers=h, json={"prices": bad})
-        assert answer.status == 400, bad
-    assert [userbot.billing.price(code) for code in ("day", "week", "month")] == [49, 199, 349]
-
-
 PAGES = ("/info",)
 
 
-@pytest.mark.asyncio
-async def test_public_pages_open_without_login_and_show_prices_and_seller(api, monkeypatch):
-    client, _, _ = api
-    monkeypatch.setattr(settings, "seller_name", "Иванов Иван Иванович")
-    monkeypatch.setattr(settings, "seller_inn", "123456789012")
-    monkeypatch.setattr(settings, "contact_email", "help@example.test")
-    monkeypatch.setattr(settings, "seller_phone", "+7 000 000-00-00")
-    monkeypatch.setattr(settings, "seller_city", "Тестоград")
-    userbot.billing.set_price("week", 199)
-    for path in PAGES:
-        answer = await client.get(path)
-        text = await answer.text()
-        assert answer.status == 200 and answer.content_type == "text/html" and "script-src 'self';" in answer.headers["Content-Security-Policy"], path
-        assert "Иванов Иван Иванович" in text and "123456789012" in text and "help@example.test" in text, path
-        assert "+7 000 000-00-00" in text and "Город: Тестоград" in text, path
-        for doc in ("/privacy", "/consent"):
-            assert f'href="{doc}"' in text[text.index('<footer class="site-foot">'):], (path, doc)
-        assert "/consent-mailing" not in text and "рассылк" not in text, path
-        assert path != "/info" or "Самозанятый Иванов Иван Иванович" in text
-        foot = text[text.index('<footer class="site-foot">'):]
-        assert "Самозанятый Иванов Иван Иванович · ИНН 123456789012 · г. Тестоград" in foot, path
-        assert "Телефон: +7 000 000-00-00 · E-mail: help@example.test" in foot, path
-        assert "{{" not in text and "[" not in text and "Уровень" not in text and "Базовый" not in text, path
-        assert ("<script" not in text or path == "/info" and text.count("<script") == 2) and 'href="info.css"' in text
-    info = await (await client.get("/info")).text()
-    assert "Поиск объявлений" in info and "49 ₽" in info and "199 ₽" in info and "299 ₽" in info
-    assert "Все функции бота." in info and "поиск по выбранному" not in info and "до 10 поисков" not in info
-    assert "https://t.me/YourIphoneBot" in info and 'href="/oferta"' in info and 'href="/privacy"' in info
-    assert "Робокасс" not in info and "Платёж принимает сервис ЮKassa." in info and "Мой налог" in info and "Самозанятый" in info and "налога на профессиональный доход" in info
-    assert "не возвращаются" not in info and "1 день (24 часа)" in info and "1 неделя (7 дней)" in info and "1 месяц (30 дней)" in info
-    assert "QR-коду" in info and "СБП" in info and "картой" not in info and "автопродления нет" in info
-    assert (await client.get("/oferta")).content_type == "application/pdf"
-    assert (await client.get("/info.css")).status == 200
-
-
-@pytest.mark.asyncio
-async def test_public_pages_skip_empty_seller_lines(api, monkeypatch):
-    client, _, _ = api
-    for name in ("seller_name", "seller_inn", "contact_email", "seller_phone", "seller_city"):
-        monkeypatch.setattr(settings, name, "")
-    info = await (await client.get("/info")).text()
-    assert "Исполнитель:" not in info and "ИНН:" not in info and "Телефон:" not in info and "E-mail:" not in info and "mailto:" not in info
-    assert "{{" not in info and "49 ₽" in info and "@YourIphoneBot" in info
-    for path in ("/oferta", "/privacy", "/consent"):
-        assert (await client.get(path)).status == 200
-
-
 def test_telegram_script_comes_from_our_server_not_telegram_org():
-    for name in ("index.html", "info.html"):
-        text = (webapp.ROOT / name).read_text(encoding="utf-8")
-        assert '<script src="telegram-web-app.js"></script>' in text and "telegram.org/js" not in text, name
+    text = (webapp.ROOT / "index.html").read_text(encoding="utf-8")
+    assert 'src="telegram-web-app.js"' in text and "telegram.org/js" not in text
     assert webapp.PUBLIC_FILES["/telegram-web-app.js"] == "telegram-web-app.js"
     assert "Telegram.WebApp" in (webapp.ROOT / "telegram-web-app.js").read_text(encoding="utf-8")
 
@@ -922,3 +399,177 @@ async def test_versioned_app_files_are_cached_on_the_phone(api):
         plain = await client.get(f"/{name}")
         assert plain.headers["Cache-Control"] == "no-cache", name
     assert (await client.get("/?v=app")).headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_me_and_options_have_only_what_the_app_needs(api):
+    client, _, _ = api
+    me = await (await client.get("/api/me", headers=head())).json()
+    assert me == {"id": 1, "name": "Имя", "access": True, "closed_text": "", "paused": False, "ttl": 0, "quiet": {"from": 0, "to": 8},
+                  "today": 0, "total": 0, "admin": True, "owner": False, "local": False}
+    assert (await (await client.get("/api/me", headers=head(99))).json())["owner"] is True
+    options = await (await client.get("/api/options", headers=head())).json()
+    assert set(options) == {"cities", "models", "storages", "ttl"}
+
+
+@pytest.mark.asyncio
+async def test_strangers_see_only_their_id_and_leave_no_profile(api):
+    client, _, _ = api
+    me = await (await client.get("/api/me", headers=head(3))).json()
+    assert me["access"] is False and me["admin"] is False and "3" in me["closed_text"] and "<" not in me["closed_text"]
+    for path in ("/api/searches", "/api/finds", "/api/options", "/api/blocked", "/api/admin/overview"):
+        assert (await client.get(path, headers=head(3))).status == 403, path
+    assert (await client.post("/api/pause", headers=head(3), json={"paused": True})).status == 403
+    assert userbot.users.get(3) is None
+
+
+@pytest.mark.asyncio
+async def test_searches_are_validated_private_and_not_limited_to_one(api, monkeypatch):
+    client, _, _ = api
+    for broken in ({**FILTERS, "cities": []}, {**FILTERS, "models": ["Nokia"]}, {**FILTERS, "price_min": 9, "price_max": 1},
+                   {**FILTERS, "price_min": -5}, {**FILTERS, "profit_pct": 95}, {**FILTERS, "send_photos": "no"},
+                   {**FILTERS, "drop_depth": 100}, {**FILTERS, "exclude_words": "а"}):
+        assert (await client.post("/api/searches", headers=head(), json={"filters": broken})).status == 400, broken
+    assert userbot.users.searches(1) == []
+    both = {**FILTERS, "cities": ["krasnodar", "moskva"]}
+    sid = (await (await client.post("/api/searches", headers=head(), json={"name": "Мой", "filters": both})).json())["id"]
+    assert (await client.post("/api/searches", headers=head(), json={"filters": FILTERS})).status == 200
+    saved = await (await client.get("/api/searches", headers=head())).json()
+    assert [s["name"] for s in saved["items"]] == ["Мой", "Поиск 2"] and "limit" not in saved
+    shown = saved["items"][0]["filters"]
+    assert sorted(shown["cities"]) == ["krasnodar", "moskva"] and shown["exclude_words"] == ["витрина", "ремонт"]
+    assert (await client.put(f"/api/searches/{sid}", headers=head(2), json={"name": "x", "filters": FILTERS})).status == 404
+    assert (await client.delete(f"/api/searches/{sid}", headers=head(2))).status == 404
+    assert (await client.put(f"/api/searches/{sid}", headers=head(), json={"name": "Новый", "filters": FILTERS})).status == 200
+    assert (await client.post(f"/api/searches/{sid}/active", headers=head(), json={"active": False})).status == 200
+    assert [(s["name"], s["active"]) for s in userbot.users.searches(1)] == [("Новый", False), ("Поиск 2", True)]
+    assert (await client.delete(f"/api/searches/{sid}", headers=head())).status == 200
+    monkeypatch.setattr(webapp, "MAX_SEARCHES", 1)
+    over = await client.post("/api/searches", headers=head(), json={"filters": FILTERS})
+    assert over.status == 400 and "не больше 1" in (await over.json())["error"]
+
+
+@pytest.mark.asyncio
+async def test_finds_list_delivered_offers_newest_first(api):
+    client, _, db = api
+    users = userbot.users
+    for n, (name, price) in enumerate((("iPhone 13, 128 ГБ", 30000), ("iPhone 14 Pro", 50000), ("iPhone 12", 20000)), 1):
+        users.remember_offer(f"c{n}", "u:1", "Продавец", f"https://www.avito.ru/x_{n}", name)
+        users.note_feed_price(f"c{n}", price)
+        users.add_delivery(f"c{n}", 1, 100 + n)
+        db.execute("UPDATE deliveries SET sent_at=? WHERE card_id=?", (f"2026-01-0{n}T10:00:00", f"c{n}"))
+    users.note_drop_sent("c2", 1, 50000, 55000)
+
+    def local(day):
+        return datetime(2026, 1, day, 10).astimezone().isoformat()
+
+    users.mark_deleted("c1", 1)
+    users.mark_retracted("c3", 1)
+    items = (await (await client.get("/api/finds", headers=head())).json())["items"]
+    assert items == [{"id": "c2", "title": "iPhone 14 Pro", "price": 50000, "url": "https://www.avito.ru/x_2", "at": local(2),
+                      "old_price": 55000},
+                     {"id": "c1", "title": "iPhone 13, 128 ГБ", "price": 30000, "url": "https://www.avito.ru/x_1",
+                      "at": local(1), "old_price": None}]
+    assert (await (await client.get("/api/finds", headers=head(2))).json())["items"] == []
+    assert len(users.finds(1, 1)) == 1
+
+
+LOCAL = {"X-Local": "1"}
+
+
+@pytest.mark.asyncio
+async def test_browser_on_the_same_computer_opens_the_app_as_the_owner(api, monkeypatch):
+    client, _, _ = api
+    assert (await client.get("/api/me", headers=LOCAL)).status == 401
+    monkeypatch.setattr(settings, "webapp_url", "")
+    me = await (await client.get("/api/me", headers=LOCAL)).json()
+    assert me["id"] == 99 and me["access"] and me["owner"] and me["local"] is True
+    assert (await client.post("/api/searches", headers=LOCAL, json={"filters": FILTERS})).status == 200
+    assert len(userbot.users.searches(99)) == 1
+    monkeypatch.setattr(settings, "admin_ids", set())
+    monkeypatch.setattr(userbot, "admins", lambda: set())
+    me = await (await client.get("/api/me", headers=LOCAL)).json()
+    assert me["access"] is False and "ADMIN_IDS" in me["closed_text"]
+    assert (await client.get("/api/searches", headers=LOCAL)).status == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{"Host": "evil.example"}, {"Host": "127.0.0.1.evil.example:8090"}, {"X-Forwarded-For": "8.8.8.8"},
+                                   {"X-Real-IP": "8.8.8.8"}, {"Forwarded": "for=8.8.8.8"}, {"X-Local": "0"}])
+async def test_local_mode_refuses_foreign_pages_and_proxies(api, monkeypatch, extra):
+    client, _, _ = api
+    monkeypatch.setattr(settings, "webapp_url", "")
+    assert (await client.get("/api/searches", headers={**LOCAL, **extra})).status == 401
+    assert (await client.get("/api/searches")).status == 401
+
+
+def test_local_mode_needs_a_loopback_address(monkeypatch):
+    monkeypatch.setattr(settings, "webapp_url", "")
+    for remote, allowed in (("127.0.0.1", True), ("::1", True), ("192.168.1.5", False), (None, False)):
+        request = SimpleNamespace(headers=LOCAL, remote=remote, host="127.0.0.1:8090")
+        assert webapp.local_request(request) is allowed, remote
+
+
+@pytest.mark.asyncio
+async def test_admin_changes_need_a_login_younger_than_six_hours(api):
+    client, _, _ = api
+    old = {"Authorization": f"tma {init_data(99, age=7 * 3600)}"}
+    assert (await client.get("/api/admin/autodelete", headers=old)).status == 200
+    assert (await client.post("/api/admin/autodelete", headers=old, json={"hours": 1})).status == 401
+    assert (await client.post("/api/pause", headers=old, json={"paused": True})).status == 200
+    assert (await client.post("/api/admin/autodelete", headers=head(99), json={"hours": 1})).status == 200
+
+
+@pytest.mark.asyncio
+async def test_login_from_the_future_is_refused(api):
+    client, _, _ = api
+    for age, status in ((-3600, 401), (-120, 401), (-20, 200)):
+        assert (await client.get("/api/me", headers={"Authorization": f"tma {init_data(1, age=age)}"})).status == status
+
+
+@pytest.mark.asyncio
+async def test_nested_json_and_lone_surrogates_get_a_400(api, caplog):
+    client, _, _ = api
+    for path, uid in (("/api/searches", 1), ("/api/admin/search/models", 99)):
+        for raw in ("[" * 30000 + "]" * 30000, '{"name": "\\ud800", "filters": %s}' % json.dumps(FILTERS)):
+            with caplog.at_level(logging.ERROR):
+                r = await client.post(path, headers={**head(uid), "Content-Type": "application/json"}, data=raw)
+            assert r.status == 400 and (await r.json())["error"] == "Неверный запрос"
+    assert not [x for x in caplog.records if x.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_odd_json_types_get_a_400_not_a_500(api):
+    client, _, _ = api
+    for change in ({"cities": [["krasnodar"]]}, {"models": [{"x": 1}]}, {"storages": [[128]]}, {"storages": [128.0]},
+                   {"models": [["13 Pro"], "13 Pro"]}):
+        r = await client.post("/api/searches/preview", headers=head(), json={"filters": {**FILTERS, **change}})
+        assert r.status == 400 and (await r.json())["error"].startswith("Проверьте"), change
+    for minutes in ([30], {"a": 1}, True, False, "30", 30.0):
+        r = await client.post("/api/ttl", headers=head(), json={"minutes": minutes})
+        assert r.status == 400 and (await r.json())["error"] == "Проверьте срок", minutes
+
+
+def test_control_and_bidi_characters_are_removed():
+    assert clean.visible("a\u202eb\x00c\u200bd\ud800") == "abcd"
+    assert clean.visible("a\tb\r\nc") == "a b  c"
+    assert clean.visible("a\u202e\nb\x00 c", True) == "a\nb c"
+    assert webapp.text_value("  Ио\u202eсе\x00ф  ", 40) == "Иосеф"
+
+
+def test_index_page_is_cached_and_follows_file_changes(tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text('<script src="app.js"></script> one', encoding="utf-8")
+    (tmp_path / "app.js").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(webapp, "ROOT", tmp_path)
+    monkeypatch.setattr(webapp, "index_cache", {"checked": float("-inf"), "mark": "", "text": ""})
+    clock, scans, real = [1000.0], [0], webapp.version
+    monkeypatch.setattr(webapp.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(webapp, "version", lambda: (scans.__setitem__(0, scans[0] + 1), real())[1])
+    first = webapp.index_html()
+    assert "app.js?v=" in first and " one" in first
+    (tmp_path / "index.html").write_text('<script src="app.js"></script> two', encoding="utf-8")
+    os.utime(tmp_path / "index.html", (2_000_000_000, 2_000_000_000))
+    clock[0] += 1
+    assert webapp.index_html() == first and scans[0] == 1
+    clock[0] += 10
+    assert " two" in webapp.index_html() and "v=2000000000" in webapp.index_html() and scans[0] == 2

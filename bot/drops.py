@@ -63,7 +63,7 @@ class PriceDrops:
     def busy(self) -> bool:
         m = self.monitor
         rotation = m.rotation_wanted
-        return (m.store.get_state("paused") == "1" or m.held() or time.monotonic() < m.slowed_until() or m.unblocking
+        return (m.store.get_state("paused") == "1" or time.monotonic() < m.slowed_until() or m.unblocking
                 or m.main.away or bool(m.status.get("captcha_wait")) or bool(m.status.get("pause_until"))
                 or m.proxy_down > 0 or rotation is not None and not rotation.done())
 

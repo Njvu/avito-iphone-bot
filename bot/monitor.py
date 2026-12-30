@@ -16,7 +16,7 @@ from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError, Tele
                                 TelegramRetryAfter)
 from aiogram.types import BufferedInputFile, InputMediaPhoto
 
-from bot import autodelete, features
+from bot import autodelete
 from bot.ai import analyze
 from bot.captcha import NEW_IMAGE, CaptchaRelay
 from bot.catalog import MODEL_IDS, catalog_path, parse_catalog
@@ -27,7 +27,6 @@ from bot.damage import BAD, DEFAULT_ALLOWED, blocked, flag_confirmed, inspect_da
 from bot.db import EVAL_FALLBACK_HOURS, EVAL_HOURS, Store
 from bot.drops import PriceDrops
 from bot.matching import CITIES, city_of, searches_of
-from bot.mobile import MOBILE_LANE, MOBILE_SHARE_SEC, MobileProbe, mobile_path
 from bot.evaluation import EVAL_CONDITIONS, LANE_OUT_SEC, LANE_STREAK, NEIGHBORS, AvitoEvaluation, eval_condition, eval_price, why
 from bot.models import ALL_MODELS, detect_phone, reject_reason
 from bot.parser import Card, is_closed, parse_item, parse_search
@@ -339,15 +338,12 @@ class Monitor:
         self.next_deep = float("-inf")
         self.sweep = 0
         self.sweep_paused_until = 0.0
-        self.held_until = 0.0
         self.location: int | None = None
         self.location_retry_at = 0.0
         self.city_ids: dict[str, int] = {}
         self.city_retry_at: dict[str, float] = {}
         self.scanned = [CITY] if CITY in CITIES else []
         self.scanned_at = float("-inf")
-        self.probe = (MobileProbe(settings.mobile_probe_min, settings.mobile_probe_sec)
-                      if settings.mobile_probe_min > 0 else None)
         self.switch = SwitchClock()
         self.load_switch()
         self.listed: dict[str, tuple[float, int]] = {}
@@ -732,17 +728,11 @@ class Monitor:
                                      "Проверьте, что VPN не работает в режиме TUN / exit node.")
         if self.feed and (self.drops is None or self.drops.done()):
             self.drops = self.in_background(PriceDrops(self, self.feed).run(), "Снижения цен")
-        if self.probe and not self.probe.done:
-            self.in_background(self.run_mobile(), "Мобильный опыт")
         while True:
             if self.store.get_state("paused") == "1":
                 self.forget_lists()
                 await self.end_browser_pause()
                 await asyncio.sleep(30)
-                continue
-            if self.held():
-                self.forget_lists()
-                await asyncio.sleep(5)
                 continue
             self.start_lanes()
             await self.check_accounts()
@@ -841,9 +831,6 @@ class Monitor:
             log.info("Авито: %sвход в аккаунт был при прошлой проверке — считаю, что есть, пока страница не покажет иное",
                      self.lane_tag(lane))
 
-    def held(self) -> bool:
-        return time.monotonic() < self.held_until
-
     def in_background(self, job, name: str) -> asyncio.Task:
         task = asyncio.create_task(job, name=name)
         self.background.add(task)
@@ -874,7 +861,7 @@ class Monitor:
         if self.next_deep <= time.monotonic():
             self.next_deep = time.monotonic() + self.interval() * 60
         while (left := self.next_deep - time.monotonic()) > 0:
-            if self.store.get_state("paused") == "1" or self.held():
+            if self.store.get_state("paused") == "1":
                 return
             fast = self.phase_delay(self.main, self.fast_delay())
             if not fast or left < fast:
@@ -1313,23 +1300,6 @@ class Monitor:
     def helpers(self, lane: Lane) -> list[Lane]:
         return [other for other in self.lanes if other is not lane and self.healthy(other)]
 
-    def mobile_busy(self, lane: Lane) -> bool:
-        return (self.probe is not None and lane.n == MOBILE_LANE and self.probe.interval < MOBILE_SHARE_SEC
-                and self.probe.active(time.monotonic()))
-
-    async def run_mobile(self) -> None:
-        probe = self.probe
-        while not probe.done:
-            if probe.expired(time.monotonic()):
-                probe.finish()
-                break
-            lane = next((other for other in self.lanes if other.n == MOBILE_LANE), None)
-            if lane and lane.avito and self.healthy(lane) and self.store.get_state("paused") != "1" and not self.held():
-                location = await self.city_id(CITY)
-                if location:
-                    probe.note_poll(await lane.avito.mobile(mobile_path(location)), time.time(), time.monotonic())
-            await asyncio.sleep(probe.wait(time.monotonic()))
-
     def lane_cities(self, lane: Lane) -> list[str]:
         cities = self.scan_cities()
         if len(self.lanes) < 2:
@@ -1338,8 +1308,6 @@ class Monitor:
         leaders = self.leaders()
         partners = self.partners(leaders)
         pool = leaders + partners or up
-        if (free := [other for other in pool if not self.mobile_busy(other)]) and len(free) < len(pool):
-            pool = free
         sure = [other for other in pool if not other.probing] or pool or [self.main]
         team = pool if lane.probing and lane in pool else sure
         self.note_role(lane, leaders, partners)
@@ -1415,7 +1383,7 @@ class Monitor:
 
     async def main_back(self) -> None:
         lane = self.main
-        while lane.away and self.store.get_state("paused") != "1" and not self.held():
+        while lane.away and self.store.get_state("paused") != "1":
             if self.ready_at.get(lane.proxy, 0.0) <= time.monotonic() or not self.helpers(lane):
                 await self.rejoin(lane)
                 return
@@ -1440,7 +1408,7 @@ class Monitor:
 
     async def run_lane(self, lane: Lane) -> None:
         while True:
-            if self.store.get_state("paused") == "1" or self.held():
+            if self.store.get_state("paused") == "1":
                 await asyncio.sleep(LANE_IDLE_SEC)
                 continue
             if not lane.started:
@@ -1599,7 +1567,7 @@ class Monitor:
         await self.avito.show_media(True)
         log.info("Жду решения капчи админом (до %s мин), тип: %s", settings.captcha_wait_min, kind or "страница")
         admins = self.store.admin_ids(settings.admin_ids)
-        owners = {uid for uid in admins if uid in settings.admin_ids and not features.closed_command(uid, "browser")}
+        owners = admins & settings.admin_ids
         try:
             image = await self.avito.captcha_image() if kind == "text" else await self.avito.page_screenshot()
             await self.captcha.ask(image, admins, kind, link, owners, with_new=kind == "text")
@@ -1662,8 +1630,6 @@ class Monitor:
                         current.downs, current.probing = 0, False
                         if p == 1 and not model:
                             self.note_list(region, current)
-                            if self.probe and not self.probe.done:
-                                self.probe.observe("web", [(c.id, c.published) for c in cards], time.time())
                     if not cards and not model:
                         break
                     fresh_on_page = 0

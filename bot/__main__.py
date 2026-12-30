@@ -15,23 +15,20 @@ from aiogram.utils.token import TokenValidationError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats,
                            BotCommandScopeChat, CallbackQuery, ChatMemberUpdated, InaccessibleMessage, InlineKeyboardButton,
-                           InlineKeyboardMarkup, MenuButtonWebApp, Message, ReplyKeyboardRemove, WebAppInfo)
+                           InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 
-from bot import adminapi, adminpanel, audit, autodelete, control, forget_requests, support, userbase, userbot
+from bot import adminapi, adminpanel, autodelete, control, userbot
 from bot.avito import Avito
 from bot.captcha import NEW_IMAGE
-from bot.android import PushWatch, RetryWatch
 from bot.remote import RemoteControl
-from bot.tunnel import Tunnel
-from bot.visits import Visits
-from bot.config import CITY_NAME, ROOT, settings
+from bot.config import ROOT, settings
 from bot.db import Store
 from bot.models import ALL_MODELS, LINES, canonical_model, line_models
 from bot.monitor import BROWSER_PAUSE_KEY, EVAL_ALARM_KEY, Monitor, money
 from bot.parser import seller_profiles
 from bot.proxies import mask
 from bot.evaluation import EVAL_CONDITIONS, SHORT, eval_price
-from bot.text import chunk_lines, number
+from bot.text import chunk_lines, number, redact
 from bot.fanout import Fanout
 from bot.flood import FloodGuard
 from bot.feed import UserFeed
@@ -39,15 +36,12 @@ from bot.users import Users
 from bot.cleaner import Cleaner
 from bot.market import Market
 from bot.matching import CITIES, all_cities_in, joined
-from bot.renewals import Renewals
-from bot.stock import Stock
 from bot.webapp import WebApp
 from bot.watchdog import SHUTDOWN_HARD_SEC, Watchdog, exit_after, health, stop_within
 
 router = Router()
 router.message.filter(control.from_admin)
 router.callback_query.filter(control.callback_from_admin)
-audit.watch(router)
 store: Store
 monitor: Monitor
 HTML = "HTML"
@@ -62,18 +56,19 @@ B_STATUS, B_MODELS, B_MARKET, B_REPAIR = "📊 Статус", "📱 Модели
 B_PRICES = "🔄 Цены Авито"
 B_PAUSE, B_RESUME, B_HELP, B_STATS = "⏸ Пауза", "▶️ Запуск", "❓ Помощь", "📈 Аналитика"
 
-HELP = f"""<b>🔎 Avito iPhone Bot</b>
-Ищет б/у iPhone X–18 на Авито ({CITY_NAME}, частники) и присылает находки людям в личку.
-Выгодные помечаются 🔥.
 
-Управление — в приложении, вкладка «Админ».
+HELP = f"""<b>🔎 iPhone Finder</b>
+Ищет б/у iPhone X–18 на Авито ({joined(CITIES.values())}, частники) и присылает находки в личку.
+Города, модели, цены и остальные настройки меняются в приложении.
 
 <b>Команды</b>:
+/status — что сейчас делает поиск
+/pause, /resume — остановить и запустить поиск
 /market 13 Pro 256 — цены калькулятора Авито по модели и памяти
-/prices — обновить базу цен калькулятора Авито сейчас (≈25 мин, мониторинг не останавливается)
+/prices — обновить базу цен калькулятора Авито сейчас (около 25 минут, поиск не останавливается)
 /repair 13 Pro 9000 4000 — ремонт: экран, крышка
-/add 13 Pro, /remove 13 Pro, /add all, /remove all
-/debug — отладка: живой статус, логи, ошибки, скорость, смена IP, проверка объявления, админы"""
+/add 13 Pro, /remove 13 Pro, /add all, /remove all — какие модели искать для групп
+/debug — остальное: логи, ошибки, смена IP, вход в Авито, проверка объявления, доступ для других"""
 
 
 def private(m: Message) -> bool:
@@ -236,7 +231,7 @@ def health_now() -> tuple[str, str]:
     now = datetime.now()
     started = now - timedelta(seconds=time.monotonic() - monitor.started)
     return health(monitor.status, now, store.get_state("paused") == "1", float(store.get_state(BROWSER_PAUSE_KEY) or 0),
-                  monitor.held(), started)
+                  started)
 
 
 ACCOUNT = {True: "вход есть", False: "без входа", None: "не определён"}
@@ -263,8 +258,7 @@ def status_text(private: bool = True) -> str:
         f"⛔ Блокировок: {s['blocks']} (последняя: {t(s['last_block'])})",
         *([f"⚠️ Ошибка: {html.escape(s['last_error'] or 'нет')}"] if private else []),
         f"🎯 Постов: за час {store.sent_count(1)}, за сутки {store.sent_count(24)}",
-        *([userbot.users_line()] if private else []),
-        *([userbot.visits.line()] if private and userbot.visits else []),
+        *([userbot.users_line()] if private and userbot.users else []),
         *(connection_lines() if private else []),
         f"💰 Рынок: {market_status()}",
         account_line(),
@@ -289,15 +283,13 @@ async def cb_captcha_new(c: CallbackQuery):
 
 
 @router.message(Command("start", "menu"))
-@router.message(F.text == "🏠 Панель", F.chat.type == "private")
-async def cmd_panel(m: Message):
-    if private(m):
-        with suppress(Exception):
-            temporary = await m.answer("⌛", reply_markup=ReplyKeyboardRemove())
-            await m.bot.delete_message(m.chat.id, temporary.message_id)
-        markup = InlineKeyboardMarkup(inline_keyboard=[[userbot.app_button()]]) if settings.webapp_url else None
-        return await userbot.send_cover(m.bot, m.chat.id, "admin", "Админка — во вкладке «Админ» приложения.", markup)
-    await reply(m, HELP)
+async def cmd_start(m: Message):
+    uid = m.from_user.id
+    if not private(m):
+        return await reply(m, HELP)
+    userbot.users.touch(uid, m.from_user.full_name, m.from_user.username or "")
+    await userbot.clear_service(m, uid)
+    await userbot.send_cover(m.bot, uid, "welcome", userbot.welcome_text(), userbot.app_markup())
 
 
 @router.message(Command("help"))
@@ -343,7 +335,6 @@ async def on_added(e: ChatMemberUpdated):
             logging.info("Бота добавил в %s (%s) не админ %s — выхожу", e.chat.title, e.chat.id, e.from_user.id)
             with suppress(Exception):
                 await e.bot.leave_chat(e.chat.id)
-        return
 
 
 @router.message(Command("list"))
@@ -525,51 +516,9 @@ async def cmd_prices(m: Message, command: CommandObject | None = None):
 @router.message(Command("pause", "resume"))
 @router.message(F.text.in_({B_PAUSE, B_RESUME}))
 async def cmd_pause(m: Message):
-    pause = m.text in (B_PAUSE,) or (m.text or "").startswith("/pause")
-    audit.note(action="Пауза поиска" if pause else "Запуск поиска")
-    if pause and store.get_state("paused") != "1":
-        store.set_state(control.MAINTENANCE_KEY, "")
-    store.set_state("paused", "1" if pause else "0")
-    store.set_state(BROWSER_PAUSE_KEY, "")
-    if not pause:
-        control.close_browser()
-    await reply(m, "⏸ Мониторинг на паузе" if pause else "▶️ Мониторинг запущен")
-    if pause and not control.is_owner(m.from_user.id):
-        return
-    if pause:
-        return await m.answer(control.maintenance_question(), reply_markup=control.maintenance_kb())
-    if note := await control.announce_resumed(m.bot, m.from_user.id):
-        await reply(m, note)
-
-
-@router.callback_query(F.data.startswith("mt:"))
-async def cb_maintenance(c: CallbackQuery):
-    if not control.is_owner(c.from_user.id):
-        audit.denied()
-        return await c.answer("Объявлять о технических работах могут только владельцы", show_alert=True)
-    shown = c.message and not isinstance(c.message, InaccessibleMessage)
-    if c.data in (control.WHO_ALL, control.WHO_ADMINS):
-        everyone = c.data == control.WHO_ALL
-        if shown:
-            with suppress(TelegramBadRequest):
-                await c.message.edit_text(control.maintenance_question(everyone), reply_markup=control.maintenance_kb(everyone))
-        return await c.answer()
-    choice = control.maintenance_choice(c.data[3:])
-    if choice is None:
-        return await c.answer()
-    minutes, everyone = choice
-    if minutes < 0:
-        text = "🔕 Пауза без объявления."
-    elif store.get_state("paused") != "1":
-        text = "Мониторинг уже запущен — объявлять не нужно."
-    elif control.maintenance_audience():
-        text = "О технических работах уже сообщил. При запуске сообщу о возобновлении."
-    else:
-        text = await control.announce_maintenance(c.bot, minutes, c.from_user.id, everyone)
-    if shown:
-        with suppress(TelegramBadRequest):
-            await c.message.edit_text(text)
-    await c.answer()
+    pause = m.text == B_PAUSE or (m.text or "").startswith("/pause")
+    adminapi.set_paused(pause, m.from_user.id)
+    await reply(m, "⏸ Поиск на паузе" if pause else "▶️ Поиск запущен")
 
 
 @router.message(Command("status"))
@@ -607,17 +556,13 @@ async def unhandled(m: Message):
 
 
 async def setup_bot_profile(bot: Bot):
-    user_cmds = [BotCommand(command="start", description="Меню"),
-                 BotCommand(command="terms", description="Условия подписки"),
-                 BotCommand(command="paysupport", description="Вопрос по оплате"),
-                 BotCommand(command="myid", description="Мой Telegram ID")]
     try:
-        await bot.set_my_commands(user_cmds, scope=BotCommandScopeAllPrivateChats())
+        await bot.set_my_commands([BotCommand(command="start", description="Меню"), BotCommand(command="myid", description="Мой Telegram ID")],
+                                  scope=BotCommandScopeAllPrivateChats())
         for uid in store.admin_ids(settings.admin_ids):
             with suppress(TelegramBadRequest):
                 await bot.set_my_commands(control.commands_for(uid), scope=BotCommandScopeChat(chat_id=uid))
         await bot.delete_my_commands(scope=BotCommandScopeAllGroupChats())
-        userbot.bot_name = (await bot.get_me()).username or ""
         if settings.webapp_url:
             await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=userbot.app_url())))
         await bot.set_my_short_description(SHORT_DESCRIPTION)
@@ -716,7 +661,7 @@ class OneLineFormatter(logging.Formatter):
         return super().formatMessage(record).replace("\r", "").replace("\n", "\n    ")
 
     def format(self, record: logging.LogRecord) -> str:
-        return audit.redact(super().format(record))
+        return redact(super().format(record))
 
 
 QUIET_LOGGERS = ("httpx", "aiogram.event")
@@ -748,14 +693,9 @@ async def serve(bot: Bot):
     store = Store(settings.db_path)
     users_store = Users(store.db)
     userbot.setup(users_store, lambda: store.admin_ids(settings.admin_ids))
-    userbot.visits = Visits(store.db)
     avito = Avito()
     await avito.start()
     remote = await start_remote(avito)
-    tunnel = None
-    if remote and settings.tunnel == "cloudflared":
-        tunnel = Tunnel(settings.cloudflared_path, settings.remote_port, lambda url: setattr(remote, "tunnel_url", url))
-        await tunnel.start()
     monitor = Monitor(bot, store, avito, remote)
     if remote:
         remote.renew = monitor._rotate_by_link
@@ -771,35 +711,25 @@ async def serve(bot: Bot):
         with suppress(RuntimeError):
             await dp.stop_polling()
 
-    control.setup(store, monitor, status_text, stop, users_store.reachable_ids)
+    control.setup(store, monitor, status_text, stop)
     bot.session.middleware(adminpanel.TrackReplies())
     dp.update.outer_middleware(adminpanel.admin_scope)
-    flood = FloodGuard(standing=userbot.standing)
+    flood = FloodGuard()
     dp.message.outer_middleware(flood)
     dp.callback_query.outer_middleware(flood)
     adminapi.hooks.update(status=status_text, market_status=market_status, refresh_prices=start_price_refresh, health=health_now)
-    dp.include_router(adminpanel.router)
     dp.include_router(control.router)
-    dp.include_router(forget_requests.router)
     dp.include_router(router)
-    dp.include_router(userbase.router)
-    dp.include_router(userbot.admin_router)
-    dp.include_router(userbot.router)
     dp.include_router(control.public_router)
+    dp.include_router(userbot.router)
     dp.include_router(service_router)
     dp.include_router(debug_router)
     tasks = [asyncio.create_task(keep_running(monitor.run, "Мониторинг")),
              asyncio.create_task(keep_running(cleaner.run, "Автоудаление")),
-             asyncio.create_task(keep_running(Renewals(bot).run, "Подписки")),
-             asyncio.create_task(keep_running(WebApp(bot, Market(store.db, CITIES, settings.avito_eval_city), Stock(store.db)).run, "Приложение")),
+             asyncio.create_task(keep_running(WebApp(bot, Market(store.db, CITIES, settings.avito_eval_city)).run, "Приложение")),
              asyncio.create_task(keep_running(Watchdog(monitor, store, stop).run, "Сторож")),
              asyncio.create_task(keep_running(lambda: control.live_status_loop(bot), "Живой статус")),
-             asyncio.create_task(keep_running(lambda: userbot.access_watch(bot), "Сроки доступа")),
-             asyncio.create_task(keep_running(audit.retention_loop, "Журнал")),
-             asyncio.create_task(keep_running(lambda: support.notices_loop(bot), "Поддержка")),
-             asyncio.create_task(keep_running(lambda: autodelete.loop(bot, userbot.tickets.drop_notices), "Служебные сообщения")),
-             asyncio.create_task(keep_running(PushWatch().run, "Пуши Авито")),
-             asyncio.create_task(keep_running(RetryWatch().run, "Повтор в Авито"))]
+             asyncio.create_task(keep_running(lambda: autodelete.loop(bot), "Служебные сообщения"))]
     try:
         if await wait_telegram(bot, stopping) and not stopping.is_set():
             await setup_bot_profile(bot)
@@ -814,8 +744,6 @@ async def serve(bot: Bot):
         for task in jobs:
             task.cancel()
         await stop_within(asyncio.gather(*jobs, return_exceptions=True), "фоновые проверки и обновление цен")
-        if tunnel:
-            await stop_within(tunnel.stop(), "туннель")
         if remote:
             await stop_within(remote.stop(), "страница капчи")
         await stop_within(monitor.close_lanes(), "браузер второй линии")

@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 log = logging.getLogger(__name__)
 CHOICES = {0: "Выкл", 1: "1 ч", 6: "6 ч", 24: "24 ч"}
 TITLE = "Автоудаление служебных сообщений"
-HINT = "Технические уведомления и сообщения поддержки в вашем чате с ботом"
+HINT = "Технические уведомления в вашем чате с ботом"
 PREFIX = "ad:"
 KEEP_HOURS = 47
 SWEEP_SEC = 180
@@ -107,7 +107,7 @@ def prune(now: datetime) -> int:
                           (stamp(now - timedelta(hours=KEEP_HOURS)),)).rowcount
 
 
-async def sweep(bot, now: datetime | None = None, gone: Callable[[list[tuple[int, int]]], None] | None = None) -> int:
+async def sweep(bot, now: datetime | None = None) -> int:
     if db is None:
         return 0
     now = now or datetime.now()
@@ -127,15 +127,13 @@ async def sweep(bot, now: datetime | None = None, gone: Callable[[list[tuple[int
                 log.warning("Служебные сообщения у %s не удалились, попробую позже: %s", uid, e)
                 continue
             drop(uid, batch)
-            if gone:
-                gone([(uid, message_id) for message_id in batch])
             removed += len(batch)
     return removed
 
 
-async def loop(bot, gone: Callable[[list[tuple[int, int]]], None] | None = None) -> None:
+async def loop(bot) -> None:
     while True:
-        await sweep(bot, gone=gone)
+        await sweep(bot)
         await asyncio.sleep(SWEEP_SEC)
 
 

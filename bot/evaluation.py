@@ -64,15 +64,6 @@ def _field(layout: dict, attr: int) -> dict | None:
     return None
 
 
-def city_gap(rows: list[tuple]) -> dict:
-    gaps = [((there_min - here_min) + (there_max - here_max)) / 2
-            for _, _, _, here_min, here_max, there_min, there_max in rows]
-    if not gaps:
-        return {"count": 0, "mean": 0.0, "mean_abs": 0.0, "max_abs": 0.0, "same": 0}
-    return {"count": len(gaps), "mean": sum(gaps) / len(gaps), "mean_abs": sum(map(abs, gaps)) / len(gaps),
-            "max_abs": max(map(abs, gaps)), "same": sum(abs(g) < 1 for g in gaps)}
-
-
 def _params(**values: int) -> list[dict]:
     ids = {"memory": ATTR_MEMORY, "model": ATTR_MODEL, "brand": ATTR_BRAND, "condition": ATTR_CONDITION,
            "color": ATTR_COLOR}
@@ -169,33 +160,6 @@ class AvitoEvaluation:
         if pred.get("isPredicted") and pred.get("min") and pred.get("max"):
             return int(pred["min"]), int(pred["max"])
         return None
-
-    async def compare_cities(self, city: str) -> list[tuple[str, int, str, int, int, int, int]]:
-        self._patient = True
-        log.info("Сравнение городов: начало, %s", city)
-        home, other = await self.location_id(), await self.city_location(city)
-        ids = await self._model_ids()
-        rows = []
-        for model in sorted(ids):
-            known = {(storage, cond) for storage, cond, _, _ in self.store.evals_for(model)}
-            if not known:
-                continue
-            memory, color = await self._model_options(model, ids[model])
-            for storage, cond in sorted(known):
-                if storage not in memory:
-                    continue
-                try:
-                    here = await self._predict(home, ids[model], memory[storage], color, cond)
-                    there = await self._predict(other, ids[model], memory[storage], color, cond)
-                except Exception as e:
-                    log.warning("Сравнение городов, %s %s ГБ «%s»: %s", model, storage, cond, e)
-                    continue
-                if here and there:
-                    rows.append((model, storage, cond, *here, *there))
-                    if len(rows) % COMPARE_LOG_EVERY == 0:
-                        log.info("Сравнение городов: пар %s, сейчас iPhone %s", len(rows), model)
-        log.info("Сравнение городов: конец, пар %s", len(rows))
-        return rows
 
     async def catalog_models(self) -> list[tuple[str, int]]:
         layout = await self._call(LAYOUT, {"categoryId": CATEGORY, "params": _params(brand=APPLE)}, patient=True)

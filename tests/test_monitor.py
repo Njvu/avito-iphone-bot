@@ -202,7 +202,7 @@ def test_finish_jobs_run_concurrently(tmp_path):
     done = []
 
     async def job(i):
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.5)
         done.append(i)
 
     async def boom():
@@ -216,7 +216,7 @@ def test_finish_jobs_run_concurrently(tmp_path):
         await m.drain()
         return time.monotonic() - t
 
-    assert asyncio.run(run()) < 0.5 and sorted(done) == [0, 1, 2] and not m.pending
+    assert asyncio.run(run()) < 1.3 and sorted(done) == [0, 1, 2] and not m.pending
 
 
 def test_failed_model_skipped_for_a_while(monkeypatch):

@@ -38,13 +38,9 @@
     return `<section class="card wide">${head(P, 'Капча', '<span class="pill">ждёт ответа</span>')}${body}</section>`;
   }
   function pauseCard(d, P) {
-    const options = [...(d.announce || []).map(item => [item.minutes, item.title]), [0, 'Без срока'], ...(d.paused ? [] : [[-1, 'Не сообщать']])];
-    const buttons = `<div class="grant-row">${options.map(([minutes, title]) => P.actionButton(title, 'ops-pause', `data-minutes="${P.e(minutes)}"`, 'button secondary small')).join('')}</div>`;
-    const everyone = d.owner ? `<div class="row field"><span class="muted">Всем пользователям</span><label class="switch"><input type="checkbox" id="ops-everyone" ${d.everyone ? 'checked' : ''} aria-label="Всем пользователям"><span></span></label></div>` : '';
-    const now = d.browser_until ? `Поиск на паузе: вход в Авито через браузер до ${clock(d.browser_until)}.` : d.paused ? (d.maintenance ? (d.maintenance_all ? 'Поиск на паузе, админы и все пользователи знают о работах.' : 'Поиск на паузе, админы знают о работах.') : 'Поиск на паузе, о работах не сообщали.') : 'Поиск работает.';
-    const ask = d.paused ? 'Сообщить о работах, примерно:' : 'Поставить на паузу и сообщить админам о работах, примерно:';
-    const resume = d.paused ? `<div class="actions">${P.actionButton('Запустить поиск', 'ops-resume', '', 'button block')}</div>${d.maintenance ? note(P, d.maintenance_all ? 'Админы и все пользователи получат «работы завершены»' : 'Админы получат «работы завершены»') : ''}` : '';
-    return `<section class="card">${head(P, 'Пауза и работы', `<span class="pill">${d.browser_until ? 'вход в Авито' : d.paused ? 'на паузе' : 'работает'}</span>`)}<div class="tiny" style="margin-bottom:12px">${P.e(now)} ${P.e(ask)}</div>${everyone}${buttons}${resume}</section>`;
+    const now = d.browser_until ? `Поиск на паузе: вход в Авито через браузер до ${clock(d.browser_until)}.` : d.paused ? 'Поиск на паузе, новые объявления не приходят.' : 'Поиск работает.';
+    const button = d.paused ? P.actionButton('Запустить поиск', 'ops-resume', '', 'button block') : P.actionButton('Поставить на паузу', 'ops-pause', '', 'button secondary block');
+    return `<section class="card">${head(P, 'Пауза поиска', `<span class="pill">${d.browser_until ? 'вход в Авито' : d.paused ? 'на паузе' : 'работает'}</span>`)}<div class="tiny">${P.e(now)}</div><div class="actions">${button}</div></section>`;
   }
   function ipCard(d, P) {
     const ip = d.ip;
@@ -67,7 +63,7 @@
   }
   function logCard(d, P) {
     const l = d.log;
-    return `<section class="card wide">${head(P, 'Лог', '<span class="pill">строк</span>')}${segmented(P, 'ops-log', 'lines', LOG_SIZES.map(n => [n, String(n)]), l ? l.count : null)}${l ? pre(P, l.lines) : note(P, 'Выберите, сколько последних строк показать.', 0)}${d.finance ? `<div class="actions">${P.actionButton('Файл лога в чат', 'ops-logfile', '', 'button secondary block')}</div>` : ''}</section>`;
+    return `<section class="card wide">${head(P, 'Лог', '<span class="pill">строк</span>')}${segmented(P, 'ops-log', 'lines', LOG_SIZES.map(n => [n, String(n)]), l ? l.count : null)}${l ? pre(P, l.lines) : note(P, 'Выберите, сколько последних строк показать.', 0)}${d.owner ? `<div class="actions">${P.actionButton('Файл лога в чат', 'ops-logfile', '', 'button secondary block')}</div>` : ''}</section>`;
   }
   function errorsCard(d, P) {
     const r = d.errors;
@@ -96,6 +92,12 @@
     return { ...data, captcha_wait: true, captcha: c };
   }
 
+  async function setPaused(data, P, paused) {
+    await P.request('/api/admin/pause', { method: 'POST', body: JSON.stringify({ paused }), timeout: 60000 });
+    P.toast(paused ? 'Поиск на паузе' : 'Поиск запущен');
+    return fresh(data, await P.request(`${root}/status`));
+  }
+
   function demoShot(title) {
     const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
     const g = canvas.getContext('2d');
@@ -105,9 +107,12 @@
     g.fillStyle = '#dfe2ea'; g.font = '600 30px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(title, 320, 190);
     return canvas.toDataURL('image/png');
   }
+  function demoSearch() {
+    return window.ParserApp.state.demoData.admin.overview.search;
+  }
   function demoHealth(s) {
     if (s.browserUntil && s.browserUntil > Date.now()) return ['browser', `🖥 Вход через браузер до ${clock(new Date(s.browserUntil).toISOString())}`];
-    if (s.paused) return ['paused', '⏸ На паузе'];
+    if (demoSearch().paused) return ['paused', '⏸ На паузе'];
     if (s.captcha) return ['captcha', '🧩 Ждёт капчу — картинка у админов в личке, решить можно в приложении: Админ → Состояние'];
     return ['ok', '🟢 Мониторинг работает'];
   }
@@ -115,39 +120,33 @@
     const now = new Date();
     const time = now.toLocaleTimeString('ru-RU');
     return [`<b>📊 Статус</b>`, demoHealth(s)[1], `🕒 Последняя проверка: ${time} (4 с назад)`, '🏙 Краснодар: 4 с назад · Москва: нет поисков', '⏱ Ритм: проверка раз в ~6 с',
-      '⛔ Блокировок: 2 (последняя: 05.11 09:14)', '⚠️ Ошибка: нет', '🎯 Постов: за час 3, за сутки 41', '👥 Пользователей: 128, с подпиской 37',
-      '📣 Каналов для находок: 1 (/channels)', '🌐 Соединение: socks5://***@mobile-proxy:1080', '💰 Рынок: 312 оценок, обновлено сегодня',
+      '⛔ Блокировок: 2 (последняя: 05.11 09:14)', '⚠️ Ошибка: нет', '🎯 Постов: за час 3, за сутки 41',
+      '🌐 Соединение: socks5://***@mobile-proxy:1080', '💰 Рынок: 312 оценок, обновлено сегодня',
       '👤 Аккаунт Авито: вход есть', '📱 Моделей: 18 · 🤖 ИИ: deepseek (сбоев: 0)'].join('\n');
   }
   function demoOwner() {
     const P = window.ParserApp;
     return !!(P && P.state.me && P.state.me.owner);
   }
-  function demoFinance() {
-    const P = window.ParserApp;
-    return !!(P && P.state.me && P.state.me.finance);
-  }
   function demoSnapshot(s) {
     const [key, title] = demoHealth(s);
     return {
       status: demoStatus(s), health: { key, title },
       speed: '<b>⚡ За последний час</b>\n🔍 Проверок: 588 (раз в ~6.1 с), полной загрузкой страницы: 12\n⛔ Блоков: 1 · 🔄 смен IP по запросу: 0\n🎯 Постов: 3 · 🗑 снято после проверки: 1 · ⌛ пропущено поздних (> 30 мин): 0\n⏱ Свежесть (опубликовано → бот увидел): медиана 41 с, лучшая 9 с (по 7 новым)\n<b>Последние посты</b>\n• 14:02 iPhone 13 Pro 128 ГБ — 38 500 ₽ <a href="https://www.avito.ru/">↗</a>\n• 13:37 iPhone 12 64 ГБ — 19 900 ₽',
-      paused: s.paused, maintenance: s.maintenance, maintenance_all: !!(s.maintenance && s.maintenanceAll), browser_until: s.browserUntil && s.browserUntil > Date.now() ? new Date(s.browserUntil).toISOString() : null,
-      captcha_wait: s.captcha, remote: true, live: s.live, uid: 99, at: new Date().toISOString(), owner: demoOwner(), finance: demoFinance(),
-      announce: [{ minutes: 15, title: '15 мин' }, { minutes: 30, title: '30 мин' }, { minutes: 60, title: '1 час' }, { minutes: 120, title: '2 часа' }],
+      paused: demoSearch().paused, browser_until: s.browserUntil && s.browserUntil > Date.now() ? new Date(s.browserUntil).toISOString() : null,
+      captcha_wait: s.captcha, remote: true, live: s.live, uid: 99, at: new Date().toISOString(), owner: demoOwner(),
       debug: [['<b>🛠 Отладка и управление</b>'], ['/status_here — живой статус в этом чате/теме, /status_off — выключить'], ['/speed — проверки, блоки, посты, свежесть за час'],
-        ['/log 50 — последние строки лога · /errors 60 — ошибки за N минут'], ['/logfile — файл лога', 'finance'], ['/ip — какой IP видит Авито'],
+        ['/log 50 — последние строки лога · /errors 60 — ошибки за N минут'], ['/logfile — файл лога', true], ['/ip — какой IP видит Авито'],
         ['/rotate — сменить IP · /screen — скриншот браузера бота · /browser — войти в Авито', true], ['/restart — перезапустить бота', true],
-        ['/myid — узнать свой ID (работает у всех)']].filter(([, only]) => !only || (only === 'finance' ? demoFinance() : demoOwner())).map(([line]) => line).join('\n')
+        ['/myid — узнать свой ID (работает у всех)']].filter(([, only]) => !only || demoOwner()).map(([line]) => line).join('\n')
     };
   }
   const demoLines = ['14:02:11 Пост: iPhone 13 Pro 128 ГБ — 38 500 ₽', '14:01:57 Проверка: 50 объявлений, новых 1', '14:01:20 Авито ответил 429, пауза 30 с', '14:00:43 Проверка: 50 объявлений, новых 0', '13:59:02 Калькулятор Авито: таймаут', '13:58:40 Смена IP мобильного прокси: HTTP 200'];
   function demo(path, method, body, store) {
     const [route, query] = path.slice(root.length).split('?');
     const params = new URLSearchParams(query || '');
-    if (route === '/logfile' && !demoFinance()) return new Error('Только для главного владельца');
     if (!demoOwner() && ['/logfile', '/rotate', '/restart', '/browser', '/captcha', '/captcha/new'].includes(route)) return new Error('Только для владельцев из .env');
-    if (!store.ready) Object.assign(store, { ready: true, paused: false, maintenance: false, browserUntil: 0, captcha: true, live: { chat: -1001234567890, message: 77, thread: 12, mine: false, group: true } });
+    if (!store.ready) Object.assign(store, { ready: true, browserUntil: 0, captcha: true, live: { chat: -1001234567890, message: 77, thread: 12, mine: false, group: true } });
     const snap = () => demoSnapshot(store);
     if (route === '/status') return snap();
     if (route === '/log') { const n = Number(params.get('lines')) || 30; if (n < 1 || n > 200) return new Error('Строк: от 1 до 200'); return { count: n, lines: Array.from({ length: Math.min(n, 18) }, (_, i) => demoLines[i % demoLines.length]) }; }
@@ -156,22 +155,8 @@
     if (route === '/ip') return { ip: 'RU PJSC MegaFon 203.0.113.7', proxy: 'socks5://***@mobile-proxy:1080', account: true };
     if (route === '/rotate') return { started: true };
     if (route === '/restart') return { message: '♻️ Перезапускаю бота — вернусь через ~30 с.' };
-    if (route === '/pause') {
-      const minutes = body.minutes; const everyone = body.everyone === undefined ? false : body.everyone;
-      if (![15, 30, 60, 120, 0, -1].includes(minutes)) return new Error('Выберите, сколько примерно займут работы');
-      if (typeof everyone !== 'boolean') return new Error('«Всем пользователям»: да или нет');
-      if (everyone && !demoOwner()) return new Error('Рассылать всем пользователям могут только владельцы');
-      Object.assign(store, { paused: true, browserUntil: 0 });
-      if (minutes >= 0) Object.assign(store, { maintenance: true, maintenanceAll: everyone });
-      return { ...snap(), message: minutes < 0 ? '🔕 Пауза без объявления.' : `📢 Сообщил о технических работах: админам 2.${everyone ? '\n📢 Рассылка всем пользователям запущена: 125 человек.' : ''} При запуске сообщу о возобновлении.` };
-    }
-    if (route === '/resume') {
-      const announced = store.maintenance; const everyone = announced && store.maintenanceAll;
-      Object.assign(store, { paused: false, maintenance: false, maintenanceAll: false, browserUntil: 0 });
-      return { ...snap(), message: `▶️ Мониторинг запущен.${announced ? ' 📢 Сообщил о возобновлении работы: админам 2.' : ''}${everyone ? '\n📢 Рассылка всем пользователям запущена: 125 человек.' : ''}` };
-    }
     if (route === '/browser') {
-      Object.assign(store, { paused: true, browserUntil: Date.now() + 15 * 60000 });
+      demoSearch().paused = true; store.browserUntil = Date.now() + 15 * 60000;
       return { ...snap(), browser: { urls: ['https://bot.example.ru/c/demo-link'], hint: '' } };
     }
     if (route === '/captcha' && method === 'GET') return store.captcha ? { waiting: true, kind: 'text', image: demoShot('x7k2m9') } : { waiting: false };
@@ -191,7 +176,7 @@
     key: 'ops',
     owner: true,
     title: 'Состояние и отладка',
-    hint: owner => owner ? 'статус, лог, IP, браузер, капча' : 'статус, лог, ошибки, пауза',
+    hint: 'статус, лог, IP, браузер, капча',
     badge: overview => overview.search && overview.search.captcha ? 'Ждёт капчу' : '',
     order: 10,
     load: P => P.request(`${root}/status`),
@@ -199,17 +184,12 @@
     actions: {
       'ops-refresh': async (button, data, P) => fresh(data, await P.request(`${root}/status`)),
       'ops-pause': async (button, data, P) => {
-        const minutes = Number(button.dataset.minutes); const title = button.textContent.trim(); const everyone = !!(data.owner && data.everyone && minutes >= 0);
-        const question = minutes < 0 ? 'Поставить поиск на паузу без объявления? Новые объявления перестанут приходить всем.'
-          : `${data.paused ? 'Сообщить' : 'Поставить поиск на паузу и сообщить'} ${everyone ? 'админам и всем пользователям' : 'админам'} о технических работах${minutes ? ` (примерно ${title})` : ' без срока'}?`;
-        if (!await P.confirmBox(question)) return undefined;
-        const next = await post(P, '/pause', { minutes, everyone }, 60000);
-        P.toast(next.message); return fresh({ ...data, everyone: false }, next);
+        if (!await P.confirmBox('Поставить поиск на паузу? Новые объявления перестанут приходить всем.')) return undefined;
+        return setPaused(data, P, true);
       },
       'ops-resume': async (button, data, P) => {
         if (data.browser_until && !button.dataset.done && !await P.confirmBox(LOGIN_RESUME)) return undefined;
-        const next = await post(P, '/resume', {}, 60000);
-        P.toast(next.message); return fresh(data, next);
+        return setPaused(data, P, false);
       },
       'ops-captcha-show': async (button, data, P) => showCaptcha(data, P),
       'ops-captcha-new': async (button, data, P) => {
@@ -245,9 +225,6 @@
         if (!await P.confirmBox('Перезапустить бота? Поиск остановится примерно на 30 секунд.')) return undefined;
         const result = await post(P, '/restart'); P.toast(result.message); return undefined;
       }
-    },
-    change: {
-      'ops-everyone': async (input, data) => ({ ...data, everyone: input.checked })
     },
     submit: {
       'ops-captcha-form': async (form, data, P) => {

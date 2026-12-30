@@ -13,7 +13,6 @@ from aiohttp.test_utils import make_mocked_request
 import bot.avito as avito
 import bot.monitor as mon
 import bot.remote as remote
-from bot import audit, userbot, webapp
 from bot.catalog import parse_catalog
 from bot.config import settings
 from bot.db import Store
@@ -21,61 +20,8 @@ from bot.parser import parse_search
 from bot.remote import RemoteControl
 from test_monitor import FakeAvito, FakeBot
 from test_remote import FakeAvito as ScreenAvito
-from test_support import desk  # noqa: F401
-from test_webapp import api, head  # noqa: F401
 
 ROOT = Path(__file__).parent.parent
-NET = "2001:db8:1:2::/64"
-
-
-def test_ipv6_neighbours_share_one_key_and_ipv4_stays_exact():
-    assert audit.ip_key("2001:db8:1:2:aaaa::1") == audit.ip_key("2001:DB8:1:2:ffff:ffff:ffff:ffff") == NET
-    assert audit.ip_key("2001:db8:1:3::1") == "2001:db8:1:3::/64"
-    assert audit.ip_key("203.0.113.7") == "203.0.113.7" and audit.ip_key("::ffff:203.0.113.7") == "203.0.113.7"
-    assert audit.ip_key("") == "" and audit.ip_key("не адрес") == "не адрес"
-
-
-def test_ip_gate_counts_a_whole_ipv6_64_as_one_address():
-    gate = webapp.IpGate(3, 60.0)
-    assert [gate.wait(f"2001:db8:1:2::{i:x}", 100.0) for i in range(1, 5)][:3] == [0, 0, 0]
-    assert gate.wait("2001:db8:1:2:dead:beef::1", 100.0) > 0
-    assert gate.wait("2001:db8:1:3::1", 100.0) == 0
-    assert [gate.wait(f"203.0.113.{i}", 100.0) for i in range(1, 6)] == [0] * 5
-
-
-@pytest.mark.asyncio
-async def test_promo_guessing_from_one_ipv6_64_is_limited_as_one_address(desk):
-    client, _, _ = desk
-    b = userbot.billing
-    b.set_sales_open(True)
-    b.add_promo("REALGIFT", 0, 0, None, 3)
-    n = 0
-    for uid in (11, 12, 13):
-        for _ in range(10):
-            n += 1
-            r = await client.post("/api/promo/redeem", headers={**head(uid), "X-Forwarded-For": f"2001:db8:1:2::{n:x}"},
-                                  json={"code": "WRONG"})
-            assert r.status == 400
-    same = await client.post("/api/promo/redeem", headers={**head(14), "X-Forwarded-For": "2001:db8:1:2:ffff::1"},
-                             json={"code": "REALGIFT"})
-    assert same.status == 400 and "через час" in (await same.json())["error"] and b.get(14) is None
-    other = await client.post("/api/promo/redeem", headers={**head(15), "X-Forwarded-For": "2001:db8:1:3::1"},
-                              json={"code": "REALGIFT"})
-    assert other.status == 200 and b.get(15)
-
-
-def test_security_throttle_counts_an_ipv6_64_together(monkeypatch):
-    monkeypatch.setattr(audit, "bursts", audit.Bursts())
-    monkeypatch.setattr(audit, "db", None)
-
-    async def go():
-        for i in range(1, 6):
-            await audit.security(None, "Вход в приложение отклонён", None, f"2001:db8:1:2::{i:x}", "GET /api/me", "401", {})
-        await audit.security(None, "Вход в приложение отклонён", None, "203.0.113.7", "GET /api/me", "401", {})
-
-    asyncio.run(go())
-    assert audit.bursts.count(("ip", NET)) == 5 and audit.bursts.count(("ip", "203.0.113.7")) == 1
-    assert not any(key[1].startswith("2001:db8:1:2::") and key[1] != NET for key in audit.bursts.hits)
 
 
 def inline_hash(tag, page):
@@ -106,14 +52,6 @@ def test_captcha_page_is_served_with_strict_headers():
     assert h["X-Content-Type-Options"] == "nosniff" and h["Cache-Control"] == "no-store"
     shot = asyncio.run(rc.shot(captcha_request(rc, token, rc.client)))
     assert shot.headers["X-Content-Type-Options"] == "nosniff" and shot.headers["Cache-Control"] == "no-store"
-
-
-def test_unit_file_points_to_the_domain_and_limits_memory():
-    text = (ROOT / "deploy" / "avito-bot.service").read_bytes().decode()
-    assert "\r" not in text and "sslip.io" not in text and "176-124" not in text
-    service = text.split("[Service]", 1)[1].split("\n[", 1)[0].splitlines()
-    assert "Environment=PUBLIC_URL=https://example.com" in service
-    assert "MemoryMax=6G" in service and "MemoryHigh=5G" in service
 
 
 ITEM = ('<div data-marker="item" data-item-id="{cid}"><a data-marker="item-title" href="{href}">iPhone 15 Pro 128</a>'
