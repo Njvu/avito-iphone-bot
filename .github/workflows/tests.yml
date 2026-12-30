@@ -17,3 +17,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
+      - name: pip-audit
+        run: |
+          pip install pip-audit || { echo "::warning::pip-audit не установился, проверка пропущена"; exit 0; }
+          code=0
+          pip-audit -r requirements.txt --progress-spinner off > audit.log 2>&1 || code=$?
+          cat audit.log
+          if [ "$code" -ne 0 ] && ! grep -qE "Found [0-9]+ known vulnerabilit" audit.log \
+             && grep -qiE "ConnectionError|NewConnectionError|Failed to establish a new connection|ConnectTimeout|ReadTimeout|timed out|Max retries exceeded|Temporary failure in name resolution|Name or service not known|Network is unreachable|Connection (refused|reset|aborted)|ServiceError|SSLError|HTTP Error 5[0-9][0-9]" audit.log; then
+            echo "::warning::pip-audit: нет связи с сервисом уязвимостей, проверка пропущена"
+            exit 0
+          fi
+          exit $code

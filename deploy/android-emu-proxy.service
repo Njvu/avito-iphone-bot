@@ -1,0 +1,19 @@
+[Unit]
+Description=Local proxy for the Android emulator: adds the lane 1 proxy login (iPhone Finder)
+After=network-online.target
+Wants=network-online.target
+Before=android-emu.service
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/android-emu-proxy.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/android-emu-proxy.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

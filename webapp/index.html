@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>iPhone Finder</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="space" aria-hidden="true"></div>
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-mark"><img class="splash-logo" src="logo.webp" alt="iPhone Finder"></div>
+    <div class="splash-quote">Вы ищете. Мы находим первыми.</div>
+  </div>
+  <div class="app-shell">
+    <header class="topbar">
+      <button class="icon-button back-button" id="back-button" aria-label="Назад" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="brand"><img src="logo.webp" alt="iPhone Finder"></div>
+      <button class="icon-button" id="refresh-button" aria-label="Обновить">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-14.9-3L3 11m0 0V5m0 6h6M4 13a8.1 8.1 0 0 0 14.9 3L21 13m0 0v6m0-6h-6"/></svg>
+      </button>
+    </header>
+    <main id="app" class="main-content" aria-live="polite"></main>
+    <nav class="tabbar" id="tabbar" aria-label="Разделы">
+      <div class="nav-brand"><img src="logo.webp" alt="iPhone Finder"></div>
+      <button class="tab-button active" data-tab="searches">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 20-4.5-4.5m2-5.25a7.25 7.25 0 1 1-14.5 0 7.25 7.25 0 0 1 14.5 0Z"/></svg><span>Поиски</span>
+      </button>
+      <button class="tab-button" data-tab="market">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h17M7 15l3-4 3 2 5-7"/></svg><span>Рынок</span>
+      </button>
+      <button class="tab-button" data-tab="stock">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5 12 4l8 4.5v8L12 21l-8-4.5v-8ZM4 8.5l8 4.5 8-4.5M12 13v8M8 6.2l8 4.5"/></svg><span>Склад</span>
+      </button>
+      <button class="tab-button" data-tab="subscription">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 14.6 9l5.9.7-4.3 4.1 1.1 5.8-5.3-2.8-5.3 2.8 1.1-5.8-4.3-4.1L9.4 9 12 3.5Z"/></svg><span>Подписка</span>
+      </button>
+      <button class="tab-button" data-tab="support" id="support-tab" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14v10H10l-5 4v-14ZM9 10h6"/></svg><span>Поддержка</span>
+      </button>
+      <button class="tab-button" data-tab="more">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg><span>Ещё</span>
+      </button>
+      <button class="tab-button" data-tab="admin" id="admin-tab" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.3 2.9 8.1 7 9.5 4.1-1.4 7-5.2 7-9.5V6l-7-3Zm-3 9 2 2 4-4"/></svg><span>Админ</span>
+      </button>
+    </nav>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="telegram-web-app.js"></script>
+  <script src="admin-ops.js"></script>
+  <script src="admin-search.js"></script>
+  <script src="admin-access.js"></script>
+  <script src="admin-groups.js"></script>
+  <script src="admin-revenue.js"></script>
+  <script src="admin-partner.js"></script>
+  <script src="admin-income.js"></script>
+  <script src="admin-audit.js"></script>
+  <script src="admin-support.js"></script>
+  <script src="admin-erasures.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

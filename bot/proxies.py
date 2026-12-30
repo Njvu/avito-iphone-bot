@@ -16,6 +16,7 @@ FREE_SOURCES = [
     "&proxy_format=protocolipport&format=text",
 ]
 KNOWN = ROOT / "data" / "proxies_ok.txt"
+BAD_ADDRESS = "прокси с ошибкой в адресе"
 TEST_URL = f"https://www.avito.ru/{CITY}"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/129.0 Safari/537.36")
@@ -77,8 +78,26 @@ async def working(candidates: list[str], need: int = 5) -> list[str]:
 def mask(proxy: str | None) -> str:
     if not proxy:
         return "напрямую"
-    u = urlsplit(proxy)
-    return f"{u.scheme}://{u.hostname}:{u.port}"
+    try:
+        u = urlsplit(proxy)
+        host = u.hostname
+    except ValueError:
+        host = None
+    if not host:
+        return BAD_ADDRESS
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    return f"{u.scheme}://{host}:{port}" if port else f"{u.scheme}://{host}"
+
+
+def own_proxies() -> dict[str, str]:
+    own: dict[str, str] = {}
+    for url, link in ((settings.proxy_url, settings.proxy_rotate_url), (settings.proxy_url_2, settings.proxy_rotate_url_2)):
+        if url and url not in own:
+            own[url] = link
+    return own
 
 
 def load_known() -> list[str]:

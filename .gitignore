@@ -10,3 +10,11 @@ tools/
 .vscode/
 .DS_Store
 Thumbs.db
+.env.*
+!.env.example
+*.sqlite3
+*.db
+cookies*.json
+storage_state*.json
+*.pem
+*.key

@@ -1,4 +1,6 @@
+import json
 import re
+import time
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -6,6 +8,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
 BASE = "https://www.avito.ru"
+SITE_HOST = re.compile(r"(?:[a-z0-9-]+\.)*avito\.ru")
+PHOTO_HOST = re.compile(r"(?:[a-z0-9-]+\.)*avito\.(?:st|ru)")
 
 
 @dataclass
@@ -28,10 +32,6 @@ class Card:
     @property
     def age_hours(self) -> float | None:
         return parse_age(self.date)
-
-    @property
-    def below_market(self) -> bool:
-        return self.avito_mark == "below"
 
     @property
     def avito_mark(self) -> str:
@@ -60,9 +60,10 @@ class ItemPage:
 
 _UNITS = {"минут": 1 / 60, "час": 1, "дн": 24, "день": 24, "недел": 168, "месяц": 720, "год": 8760, "лет": 8760}
 _MONTHS = ("январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
+CLOCK_SLACK = timedelta(minutes=10)
 
 
-def parse_age(text: str, now: datetime | None = None) -> float | None:
+def parse_age(text: str, now: datetime | None = None, strict: bool = False) -> float | None:
     t = (text or "").lower().strip()
     if not t:
         return None
@@ -71,9 +72,11 @@ def parse_age(text: str, now: datetime | None = None) -> float | None:
     day = 0 if t.startswith("сегодня") else 1 if t.startswith("вчера") else None
     if day is not None:
         clock = re.search(r"(\d{1,2}):(\d{2})", t)
+        now = now or datetime.now()
+        if not clock and strict:
+            return day * (now - now.replace(hour=0, minute=0, second=0, microsecond=0)).total_seconds() / 3600
         if not clock:
             return 6.0 if day == 0 else 24.0
-        now = now or datetime.now()
         posted = now.replace(hour=int(clock.group(1)), minute=int(clock.group(2)), second=0, microsecond=0)
         return max(0.0, (now - posted).total_seconds() / 3600 + 24 * day)
     m = re.match(r"(\d+)?\s*([а-я]+)\s+назад", t)
@@ -93,16 +96,73 @@ def parse_age(text: str, now: datetime | None = None) -> float | None:
                         d = d.replace(year=now.year - 1)
                 except ValueError:
                     return None
+                if strict and not m.group(3) and d - now > CLOCK_SLACK:
+                    return None
+                if strict and not m.group(4):
+                    d += timedelta(days=1)
                 return max(0.0, (now - d).total_seconds() / 3600)
     return None
+
+
+MAX_USER_AGE_HOURS = 24
+FIRST_HOUR_LABEL = re.compile(r"^(1\s*)?час\s+назад$")
+
+
+def listing_born(card: Card, posted: str = "", now: float | None = None, read_at: float | None = None,
+                 page_at: float | None = None) -> float | None:
+    now = time.time() if now is None else now
+    read_at = now if read_at is None else min(read_at, now)
+    page_at = now if page_at is None else min(page_at, now)
+    label = parse_age(card.date, datetime.fromtimestamp(read_at), strict=True)
+    if card.published and FIRST_HOUR_LABEL.match((card.date or "").lower().strip()):
+        label = None
+    page = parse_age(posted, datetime.fromtimestamp(page_at), strict=True)
+    return earliest(None if label is None else read_at - label * 3600,
+                    None if page is None else page_at - page * 3600, card.published or None)
+
+
+def listing_age(card: Card, posted: str = "", now: float | None = None, read_at: float | None = None,
+                page_at: float | None = None) -> float | None:
+    now = time.time() if now is None else now
+    born = listing_born(card, posted, now, read_at, page_at)
+    return None if born is None else age_at(born, now)
+
+
+def earliest(*moments: float | None) -> float | None:
+    known = [t for t in moments if t is not None]
+    return min(known) if known else None
+
+
+def age_at(born: float, moment: float) -> float:
+    return max(0.0, (moment - born) / 3600)
+
+
+def too_old(age: float | None) -> bool:
+    return age is not None and age >= MAX_USER_AGE_HOURS
 
 
 def _text(node: Node | None) -> str:
     return " ".join(node.text(separator=" ", strip=True).split()) if node else ""
 
 
+def https_on(url: str, hosts: re.Pattern) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and port is None and u.netloc.lower() == host and bool(hosts.fullmatch(host))
+
+
+def avito_link(url: str) -> str:
+    return url if https_on(url, SITE_HOST) else ""
+
+
 def _clean_url(href: str) -> str:
-    return urljoin(BASE, href.split("?")[0]) if href else ""
+    return avito_link(urljoin(BASE, href.split("?")[0])) if href else ""
 
 
 _PROFILE = re.compile(r"/(brands|user)/([A-Za-z0-9_-]+)")
@@ -123,6 +183,40 @@ def is_blocked(title: str, html: str = "") -> bool:
     return "доступ ограничен" in t or "проблема с ip" in head or "firewall-container" in head
 
 
+def is_security_check(title: str) -> bool:
+    return "проверка безопасности" in (title or "").lower()
+
+
+_GAP = r"(?:\s|&nbsp;|&#160;)+"
+_LOGIN_BUTTON = re.compile(r'data-marker="header/login-button"|#login\?authsrc=h\b|>\s*Вход' + _GAP + "и" + _GAP
+                           + r"регистрация\s*<")
+_HEADER = re.compile(r'data-marker="(?:header|search-form)/[\w/-]*"|href="/(?:favorites|additem)\b|>\s*Разместить' + _GAP
+                     + r"объявление\s*<")
+_MARKERS = re.compile(r'data-marker="([\w-]+)')
+
+
+def login_mark(html: str) -> tuple[bool | None, str]:
+    if found := _LOGIN_BUTTON.search(html or ""):
+        return False, f"в шапке кнопка входа ({found.group(0).strip('<> ')[:40]})"
+    if found := _HEADER.search(html or ""):
+        return True, f"в шапке нет кнопки входа ({found.group(0).strip('<> ')[:40]})"
+    markers = list(dict.fromkeys(_MARKERS.findall(html or "")))[:12]
+    return None, f"на странице нет шапки Авито (метки: {', '.join(markers) or 'нет'})"
+
+
+def embedded_times(tree) -> dict[str, float]:
+    try:
+        items = json.loads(tree.css_first("script[data-mfe-state]").text())["loaderData"]["data"]["catalog"]["items"]
+    except (AttributeError, ValueError, KeyError, TypeError):
+        return {}
+    times = {}
+    for item in items if isinstance(items, list) else []:
+        stamp = item.get("sortTimeStamp") if isinstance(item, dict) else None
+        if isinstance(stamp, (int, float)) and stamp > 0 and item.get("id"):
+            times[str(item["id"])] = stamp / 1000
+    return times
+
+
 _CLOSED = re.compile(r'data-marker="item-view/closed|снято с публикации|товар продан', re.I)
 
 
@@ -133,7 +227,7 @@ def is_closed(html: str) -> bool:
 
 def parse_search(html: str) -> list[Card]:
     tree = HTMLParser(html)
-    cards, seen = [], set()
+    cards, seen, stamps = [], set(), embedded_times(tree)
     for node in tree.css('[data-marker="item"]'):
         link = node.css_first('a[data-marker="item-title"]') or node.css_first('a[itemprop="url"]')
         if not link:
@@ -168,6 +262,7 @@ def parse_search(html: str) -> list[Card]:
             photos=[i.attributes.get("src") for i in node.css('img[itemprop="image"]') if i.attributes.get("src")],
             badges=[_text(b) for b in node.css('[data-marker^="iva-item/"]') if _text(b)],
             date=_text(node.css_first('[data-marker="item-date"]')),
+            published=stamps.get(str(cid)),
         ))
     return cards
 
@@ -242,13 +337,3 @@ def parse_item(html: str) -> ItemPage:
         price=int(digits) if (digits := re.sub(r"\D", "", _text(tree.css_first('[data-marker="item-view/item-price"]'))))
         else None,
     )
-
-
-def count_seller_phones(html: str) -> int:
-    tree = HTMLParser(html)
-    links = set()
-    for a in tree.css("a[href]"):
-        href = (a.attributes.get("href") or "").split("?")[0]
-        if "/telefony/" in href and re.search(r"_\d{6,}$", href):
-            links.add(href)
-    return len(links)

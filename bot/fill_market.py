@@ -4,7 +4,7 @@ import sys
 from datetime import datetime
 
 from bot.avito import EVAL_PAGE, Avito
-from bot.config import REGIONS, ROOT, settings
+from bot.config import ROOT, settings
 from bot.db import Store
 from bot.evaluation import AvitoEvaluation
 
@@ -14,7 +14,7 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(),
                                   logging.FileHandler(ROOT / "data" / "bot.log", encoding="utf-8")])
-    store = Store(settings.db_path, tuple(REGIONS.values()), settings.market_reseller_listings)
+    store = Store(settings.db_path)
     avito = Avito()
     await avito.start()
     try:

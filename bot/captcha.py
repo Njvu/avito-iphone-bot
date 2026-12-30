@@ -10,13 +10,26 @@ NEW_IMAGE = "__new__"
 KB = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Другая картинка", callback_data="cap:new")]])
 
 
-def captcha_caption(kind: str | None, links: list[str] | None) -> str:
-    lines = ["🧩 Авито просит капчу."]
-    if links:
-        lines.append("Откройте и решите прямо в браузере бота (подойдёт любая ссылка):\n" + "\n".join(links))
-        lines.append("Или решите в окне Chromium бота на компьютере.")
+def web_link(links: list[str] | None) -> str | None:
+    return next((u for u in links or [] if u.startswith("https://")), None)
+
+
+def markup(link: str | None, with_new: bool) -> InlineKeyboardMarkup | None:
+    rows = ([[InlineKeyboardButton(text="🧩 Решить капчу", url=link)]] if link else []) + (KB.inline_keyboard if with_new else [])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def captcha_caption(kind: str | None, links: list[str] | None, owner: bool = True) -> str:
+    lines = ["🧩 Авито просит капчу, поиск ждёт."]
+    if web_link(links):
+        lines.append("Нажмите «🧩 Решить капчу» — откроется браузер бота, решайте прямо с телефона: "
+                     "нажимайте и тяните по картинке. Ссылка действует 15 минут.")
+    elif links:
+        lines.append("Откройте и решите в браузере бота:\n" + "\n".join(links))
+    elif not owner and kind != "text":
+        lines.append("Её решают в браузере бота — ссылку получили владельцы.")
     if kind == "text":
-        lines.append("Или ответьте на это сообщение символами с картинки (reply).")
+        lines.append(("Или ответьте" if links else "Ответьте") + " на это сообщение символами с картинки (reply).")
     return "\n".join(lines)
 
 
@@ -26,12 +39,15 @@ class CaptchaRelay:
         self.messages: set[tuple[int, int]] = set()
         self.answers: asyncio.Queue[str] = asyncio.Queue()
 
-    async def ask(self, image: bytes, admins: set[int], caption: str, with_new: bool = True):
+    async def ask(self, image: bytes, admins: set[int], kind: str | None, links: list[str], owners: set[int],
+                  with_new: bool = True, note: str = ""):
         self.drain()
         for uid in admins:
+            mine = links if uid in owners else []
             try:
-                msg = await self.bot.send_photo(uid, BufferedInputFile(image, "captcha.png"), caption=caption,
-                                                reply_markup=KB if with_new else None)
+                msg = await self.bot.send_photo(uid, BufferedInputFile(image, "captcha.png"),
+                                                caption=note + captcha_caption(kind, mine, uid in owners),
+                                                reply_markup=markup(web_link(mine), with_new))
                 self.messages.add((uid, msg.message_id))
             except Exception as e:
                 log.warning("Не удалось отправить капчу админу %s: %s", uid, e)

@@ -36,6 +36,7 @@ def test_repeated_proxy_down_backs_off_and_rotates(tmp_path, monkeypatch):
 
 
 def test_fast_checks_wait_for_scheduled_deep_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(mon.settings, "second_page_sec", 0)
     m = mon.Monitor(None, Store(tmp_path / "t.sqlite"), Avito())
     calls = []
 

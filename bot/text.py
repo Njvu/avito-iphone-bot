@@ -7,6 +7,8 @@ _LAT = re.compile(r"[a-z]")
 _WORD = re.compile(r"[a-zа-яё]+")
 _LATIN_WORDS = {"iphone", "pro", "max", "plus", "mini", "air", "face", "id", "icloud", "esim", "sim",
                 "gb", "tb", "apple", "promax", "trade", "in"}
+MAX_DIGITS = 15
+MAX_NUMBER = 10 ** MAX_DIGITS - 1
 
 
 def _fix_word(m: re.Match) -> str:
@@ -25,6 +27,16 @@ def normalize(text: str) -> str:
     s = _WORD.sub(_fix_word, s)
     s = s.replace("ё", "е")
     return re.sub(r"[ \t]+", " ", s)
+
+
+def number(raw, low: int = 0, high: int = MAX_NUMBER) -> int | None:
+    text = raw.strip() if isinstance(raw, str) else ""
+    negative = low < 0 and text.startswith("-")
+    digits = text[1:] if negative else text
+    if not digits.isascii() or not digits.isdigit() or len(digits) > MAX_DIGITS:
+        return None
+    value = -int(digits) if negative else int(digits)
+    return value if low <= value <= high else None
 
 
 def chunk_lines(lines: list[str], limit: int = 3800) -> list[str]:

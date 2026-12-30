@@ -1,0 +1,7 @@
+[Unit]
+Description=Keep replies from the tunnel address going back through wg0 (iPhone Finder site through the tunnel)
+After=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wg-route-watch.sh

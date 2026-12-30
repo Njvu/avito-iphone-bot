@@ -43,3 +43,98 @@ def test_market_button_text_still_works_next_to_status(tmp_path):
     ui.store = Store(tmp_path / "t.sqlite")
     ui.store.save_eval("13", 128, "Хорошее", 40000, 45000)
     assert "40 000–45 000" in ui.market_text("13") and callable(ui.market_status)
+
+
+def status_setup(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+    import bot.monitor as mon
+    monkeypatch.setattr(mon, "is_night", lambda: False)
+    store = Store(tmp_path / "t.sqlite")
+    m = mon.Monitor(None, store, SimpleNamespace(proxy=None))
+    m.started = time.monotonic() - 3600
+    monkeypatch.setattr(ui, "store", store, raising=False)
+    monkeypatch.setattr(ui, "monitor", m, raising=False)
+    monkeypatch.setattr(ui, "channels", lambda: [1], raising=False)
+    return store, m
+
+
+def test_status_says_when_checks_stopped_instead_of_working(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    store, m = status_setup(tmp_path, monkeypatch)
+    m.status["last_check"] = datetime.now() - timedelta(minutes=20)
+    text = ui.status_text(False)
+    assert "⚠️ Нет проверок 20 мин" in text and "Мониторинг работает" not in text
+    m.status["last_check"] = datetime.now()
+    assert "🟢 Мониторинг работает" in ui.status_text(False)
+    store.set_state("paused", "1")
+    assert "⏸ На паузе" in ui.status_text(False) and "Мониторинг работает" not in ui.status_text(False)
+
+
+def test_status_captcha_and_block_pause_use_one_honest_line(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    _, m = status_setup(tmp_path, monkeypatch)
+    m.status.update(last_check=datetime.now() - timedelta(minutes=3), captcha_wait=True, captcha_since=datetime.now())
+    text = ui.status_text(False)
+    assert "🧩 Ждёт капчу — картинка у админов в личке" in text and "от владельца" not in text and text.count("🧩") == 1
+    assert "Мониторинг работает" not in text
+    until = datetime.now() + timedelta(minutes=12)
+    m.status.update(captcha_wait=False, pause_until=until.timestamp())
+    text = ui.status_text(False)
+    assert f"⏳ Авито блокирует все IP, пауза до {until:%H:%M}" in text and text.count("⏳") == 1
+
+
+def test_status_shows_each_city_and_the_account_state(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from bot.matching import Filters
+    _, m = status_setup(tmp_path, monkeypatch)
+    assert "🏙 Краснодар: ещё не было · Москва: нет поисков" in ui.status_text(False)
+    m.feed = SimpleNamespace(recipients=lambda: [(1, Filters(cities=frozenset({"moskva"})), frozenset())])
+    m.scanned_at = float("-inf")
+    text = ui.status_text(False)
+    assert "🏙 Краснодар: ещё не было · Москва: ещё не было" in text and "👤 Аккаунт Авито: ещё не проверен" in text
+    m.status["cities"].update(krasnodar=datetime.now() - timedelta(seconds=4), moskva=datetime.now() - timedelta(minutes=9))
+    m.status["account"] = None
+    text = ui.status_text(False)
+    assert re.search(r"🏙 Краснодар: [45] с назад · Москва: 9 мин назад", text)
+    assert "👤 Аккаунт Авито: не определён" in text
+    m.status["cities"]["moskva"] = datetime.now() - timedelta(hours=5)
+    m.status["account"] = False
+    text = ui.status_text(False)
+    assert "Москва: 5 ч назад" in text and "👤 Аккаунт Авито: без входа" in text
+
+
+def test_bot_profile_names_both_cities():
+    assert ui.SHORT_DESCRIPTION == "Выгодные iPhone с Авито: Краснодар и Москва"
+    assert ui.DESCRIPTION.startswith("🔎 Слежу за Авито в Краснодаре и Москве и сразу присылаю")
+    assert len(ui.SHORT_DESCRIPTION) <= 120 and len(ui.DESCRIPTION) <= 512
+
+
+def test_market_status_flags_an_old_base_and_an_incomplete_night_refresh(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    import bot.monitor as mon
+    store, _ = status_setup(tmp_path, monkeypatch)
+    store.save_eval("13", 128, "Хорошее", 40000, 45000)
+    assert "старше суток" not in ui.market_status() and "не до конца" not in ui.market_status()
+    store.db.execute("UPDATE avito_eval SET updated_at=?", ((datetime.now() - timedelta(hours=30)).isoformat(),))
+    store.db.commit()
+    assert "⚠️ база старше суток" in ui.market_status()
+    store.set_state(mon.EVAL_ALARM_KEY, (datetime.now() - timedelta(days=1)).date().isoformat())
+    assert "не до конца" not in ui.market_status()
+    store.set_state(mon.EVAL_ALARM_KEY, datetime.now().date().isoformat())
+    assert "⚠️ Ночное обновление цен прошло не до конца" in ui.market_status()
+    assert "Ночное обновление цен прошло не до конца" in ui.status_text(False)
+
+
+def test_noisy_libraries_log_only_warnings():
+    import logging
+    loggers = [logging.getLogger(name) for name in ("httpx", "aiogram.event")]
+    levels = [logger.level for logger in loggers]
+    try:
+        ui.quiet_loggers()
+        assert all(logger.level == logging.WARNING for logger in loggers)
+    finally:
+        for logger, level in zip(loggers, levels):
+            logger.setLevel(level)

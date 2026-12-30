@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the tunnel reply route every minute (iPhone Finder)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target

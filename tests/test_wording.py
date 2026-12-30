@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from bot.damage import inspect_damage, market_dirt
+from bot.damage import inspect_damage
 from bot.models import detect_phone, reject_reason
 from bot.parser import parse_age
 from bot.tunnel import parse_url
@@ -30,7 +30,6 @@ def test_common_positive_phrases_not_rejected():
                  "Отличное состояние, iCloud чистый, в комплекте блок и кабель", "Отличное состояние, без блокировки активации",
                  "Отличное состояние, блокировки активации нет", "Отличное состояние. Я не работаю с перекупами"):
         assert inspect_damage(text, "Отличное").accepted, text
-        assert not market_dirt(text, "Отличное"), text
 
 
 def test_real_faults_still_rejected():

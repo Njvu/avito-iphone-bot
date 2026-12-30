@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from bot.parser import count_seller_phones, is_blocked, parse_item, parse_search
+from bot.parser import is_blocked, parse_item, parse_search
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -31,8 +31,7 @@ def test_parse_item_page():
     assert "256 ГБ" in item.description
 
 
-def test_seller_and_block():
-    assert count_seller_phones(read("seller.html")) == 2
+def test_block():
     assert is_blocked("Доступ ограничен: проблема с IP")
     assert not is_blocked("Смартфоны Apple", "<script>captcha</script>")
 

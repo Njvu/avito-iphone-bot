@@ -1,5 +1,4 @@
 import asyncio
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -33,23 +32,12 @@ class FakeMonitor:
         self.refreshing = refreshing
         self.count = count
         self.calls = 0
+        self.models = []
 
-    async def refresh_prices(self):
+    async def refresh_prices(self, models=None):
         self.calls += 1
+        self.models.append(models)
         return None if self.refreshing else self.count
-
-
-def test_evals_stale_after_two_days(tmp_path):
-    store = Store(tmp_path / "t.sqlite")
-    assert store.evals_stale(["13"])
-    store.save_eval("13", 128, "Хорошее", 40000, 45000)
-    store.save_eval("14", 128, "Хорошее", 50000, 55000)
-    assert not store.evals_stale(["13", "14"]) and not store.evals_stale([])
-    old = (datetime.now() - timedelta(hours=49)).isoformat()
-    store.db.execute("UPDATE avito_eval SET updated_at=? WHERE model='14'", (old,))
-    store.db.commit()
-    assert store.get_eval("14", 128, "Хорошее") is None
-    assert store.evals_stale(["13", "14"]) and not store.evals_stale(["13"])
 
 
 def test_replace_channel(tmp_path):
@@ -77,7 +65,6 @@ def test_prices_while_refresh_running_reports_when_done(tmp_path, monkeypatch):
     fm = FakeMonitor(refreshing=True)
     monkeypatch.setattr(ui, "store", store, raising=False)
     monkeypatch.setattr(ui, "monitor", fm, raising=False)
-    monkeypatch.setattr(ui, "main_kb", lambda: None)
 
     async def finish_refresh(_):
         fm.refreshing = False
@@ -101,7 +88,6 @@ def test_prices_started_here_reports_requests(tmp_path, monkeypatch):
     fm = FakeMonitor(refreshing=False, count=3)
     monkeypatch.setattr(ui, "store", Store(tmp_path / "t.sqlite"), raising=False)
     monkeypatch.setattr(ui, "monitor", fm, raising=False)
-    monkeypatch.setattr(ui, "main_kb", lambda: None)
     bot = FakeBot()
     m = FakeMessage(5, bot)
 
@@ -111,6 +97,33 @@ def test_prices_started_here_reports_requests(tmp_path, monkeypatch):
 
     asyncio.run(run())
     assert m.answers[0].startswith("🔄") and "запросов 3" in bot.sent[0][1] and not ui.PRICE_CHATS
+
+
+def test_prices_for_chosen_lines_waits_for_a_running_refresh_then_runs(tmp_path, monkeypatch):
+    store = Store(tmp_path / "t.sqlite")
+    store.save_eval("18 Pro", 256, "Хорошее", 140000, 150000)
+    fm = FakeMonitor(refreshing=True, count=12)
+    monkeypatch.setattr(ui, "store", store, raising=False)
+    monkeypatch.setattr(ui, "monitor", fm, raising=False)
+
+    async def finish_refresh(_):
+        fm.refreshing = False
+
+    monkeypatch.setattr(ui.asyncio, "sleep", finish_refresh)
+    bot, m = FakeBot(), FakeMessage(5)
+    m.bot = bot
+
+    async def run():
+        await ui.cmd_prices(m, SimpleNamespace(args="18, 10"))
+        await asyncio.gather(*ui.BACKGROUND)
+        await ui.cmd_prices(m, SimpleNamespace(args="9 18"))
+
+    asyncio.run(run())
+    lines = ["X", "XR", "XS", "XS Max", "18 Pro", "18 Pro Max", "Duo"]
+    assert fm.models == [lines, lines] and not ui.PRICE_CHATS
+    assert "линеек 10, 18" in m.answers[0] and "XS Max" in m.answers[0] and "сразу после" in m.answers[0]
+    assert "запросов 12" in bot.sent[0][1] and "18 Pro: 1 вилок" in bot.sent[0][1] and "Duo: Авито не даёт оценку" in bot.sent[0][1]
+    assert m.answers[-1].startswith("Формат")
 
 
 def test_keep_running_restarts_crashed_job(monkeypatch):

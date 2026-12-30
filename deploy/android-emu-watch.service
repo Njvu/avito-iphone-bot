@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart the Android emulator when it has no network inside (iPhone Finder)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/android-emu-watch.sh

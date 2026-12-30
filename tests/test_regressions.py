@@ -1,6 +1,7 @@
 import asyncio
+from types import SimpleNamespace
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 
 import bot.monitor as mon
 from bot.damage import inspect_damage
@@ -79,7 +80,7 @@ def test_post_gives_up_at_once_when_bot_is_kicked(tmp_path, monkeypatch):
     class Kicked:
         calls = 0
 
-        async def send_media_group(self, chat, media):
+        async def send_media_group(self, chat, media, **kw):
             Kicked.calls += 1
             raise TelegramForbiddenError(None, "bot was kicked")
 
@@ -91,7 +92,7 @@ def test_post_bad_photo_falls_back_to_text_without_waiting(tmp_path, monkeypatch
     class BadPhoto:
         sent = []
 
-        async def send_media_group(self, chat, media):
+        async def send_media_group(self, chat, media, **kw):
             raise TelegramBadRequest(None, "IMAGE_PROCESS_FAILED")
 
         async def send_message(self, chat, text, **kw):
@@ -121,6 +122,22 @@ def test_post_waits_flood_limit_and_no_sleep_after_last_try(tmp_path, monkeypatc
 
     (ids, error), sleeps = _post(tmp_path, monkeypatch, Down(), photos=())
     assert ids == [] and isinstance(error, RuntimeError) and sleeps == [10, 10]
+
+
+def test_post_hang_times_out_and_retries_quickly(tmp_path, monkeypatch):
+    class Hang:
+        calls, timeouts = 0, []
+
+        async def send_media_group(self, chat, media, request_timeout=None):
+            Hang.calls += 1
+            Hang.timeouts.append(request_timeout)
+            if Hang.calls == 1:
+                raise TelegramNetworkError(None, "Request timeout error")
+            return [_Msg()]
+
+    (ids, error), sleeps = _post(tmp_path, monkeypatch, Hang())
+    assert ids == [5] and error is None and sleeps == [mon.NETWORK_RETRY_SEC]
+    assert Hang.timeouts == [mon.POST_TIMEOUT] * 2
 
 
 def test_unlocked_wording_is_not_a_lock():
@@ -165,5 +182,90 @@ def test_price_estimator_skips_a_failing_combination(tmp_path):
 
     store = Store(tmp_path / "t.sqlite")
     ev = Flaky(None, store, "Краснодар")
-    assert asyncio.run(ev.step(["13"], budget=10)) == 3
+    assert asyncio.run(ev.step(["13"], budget=10)) == 5
     assert issubclass(RateLimited, RuntimeError)
+
+
+def test_daily_restart_happens_once_at_the_configured_hour(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from bot.config import settings
+    from bot.watchdog import Watchdog
+    monkeypatch.setattr(settings, "daily_restart_hour", 5)
+    store = Store(tmp_path / "t.sqlite")
+    restarts = []
+
+    async def restart():
+        restarts.append(1)
+
+    dog = Watchdog(SimpleNamespace(status={"captcha_wait": True}), store, restart)
+    dog.started = datetime(2026, 10, 21, 1, 0)
+
+    async def run():
+        for hour, minute in ((4, 55), (5, 0), (5, 5), (6, 0)):
+            await dog.tick(datetime(2026, 10, 21, hour, minute))
+
+    asyncio.run(run())
+    assert restarts == [1] and store.get_state("daily_restart") == "2026-10-21"
+    fresh = Watchdog(SimpleNamespace(status={}), Store(tmp_path / "u.sqlite"), restart)
+    fresh.started = datetime(2026, 10, 22, 5, 0)
+    assert not fresh.daily_restart_due(datetime(2026, 10, 22, 5, 5))
+    assert fresh.daily_restart_due(fresh.started + timedelta(minutes=11))
+    monkeypatch.setattr(settings, "daily_restart_hour", -1)
+    assert not fresh.daily_restart_due(fresh.started + timedelta(minutes=11))
+
+
+def test_negated_operator_lock_and_data_restore_are_not_rejected():
+    assert reject_reason("iPhone 13, 128 ГБ", "Не залочен под оператора, родной") is None
+    assert reject_reason("iPhone 13, 128 ГБ", "Телефон не под оператором") is None
+    assert reject_reason("iPhone 13, 128 ГБ", "Залочен под оператора") == "лочка/R-SIM"
+    assert reject_reason("iPhone 13, 128 ГБ", "Работает только под оператором МТС") == "лочка/R-SIM"
+    assert reject_reason("iPhone 13, 128 ГБ", "Готов к восстановлению данных") is None
+    assert reject_reason("iPhone 13, 128 ГБ", "Восстановленный, корпус новый") == "восстановленный/обменка"
+
+
+def test_backup_is_checked_and_a_broken_copy_is_detected(tmp_path):
+    import sqlite3
+    from bot.watchdog import backup_db, check_db
+    db = sqlite3.connect(tmp_path / "a.sqlite3")
+    db.execute("CREATE TABLE t(x)")
+    db.executemany("INSERT INTO t VALUES(?)", [("x" * 500,) for _ in range(500)])
+    db.commit()
+    target = backup_db(db, tmp_path / "copy")
+    assert check_db(target) == "ok"
+    data = bytearray(target.read_bytes())
+    data[5000:9000] = b"\xff" * 4000
+    broken = tmp_path / "broken.sqlite3"
+    broken.write_bytes(bytes(data))
+    try:
+        state = check_db(broken)
+    except sqlite3.DatabaseError as e:
+        state = str(e)
+    assert state != "ok"
+
+
+def test_event_loop_stall_is_measured_and_reported(caplog):
+    import asyncio
+    import logging
+    import time
+    from types import SimpleNamespace
+    from bot import watchdog
+    dog = watchdog.Watchdog(SimpleNamespace(status={}), SimpleNamespace())
+
+    async def stall():
+        task = asyncio.create_task(dog.measure_lag())
+        await asyncio.sleep(0.01)
+        time.sleep(0.7)
+        await asyncio.sleep(0.01)
+        task.cancel()
+
+    watchdog.LAG_STEP_SEC, step = 0.1, watchdog.LAG_STEP_SEC
+    try:
+        asyncio.run(stall())
+    finally:
+        watchdog.LAG_STEP_SEC = step
+    assert dog.worst_lag > 0.3
+    dog.worst_lag = 2.0
+    with caplog.at_level(logging.INFO, logger="bot.watchdog"):
+        dog.report_lag()
+    assert caplog.records[-1].levelno == logging.WARNING and dog.worst_lag == 0.0

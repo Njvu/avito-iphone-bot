@@ -3,6 +3,10 @@ from dataclasses import dataclass, field
 
 from bot.text import normalize
 
+TEXT_MAX = 20000
+WORD_MAX = 40
+_LONG_WORD = re.compile(rf"\w{{{WORD_MAX + 1},}}")
+
 _FACE = r"(?:face\s*id|ф[еэ]йс\s*(?:айди|ид)\b|ф[еэ]йсайди)"
 _FACE_ANY = r"(?:\bф[еэ]йс\w*(?:\s*(?:айди|ид)\b)?|face\s*id|faceid)"
 _FACE_DEAD = r"(?:не работа\w*|нерабоч\w*|не пашет|отвал\w*|отлетел\w*|слетел\w*)"
@@ -52,7 +56,7 @@ _SCREEN = rf"{_CRACK}\w*{_GAP}(экран|стекл|диспле|модул)|(�
 _BACK_GLASS = r"задн\w*\s+стекл\w*"
 _BACK = rf"{_CRACK}\w*{_GAP}(крышк|задн|корпус)|(крышк|задн\w* стекл|корпус)\w*{_GAP}{_CRACK}"
 _ALLOWED_PART = r"(экран\w*|стекл\w*|диспле\w*|модул\w*|крышк\w*|задн\w*|корпус\w*)"
-_ALLOWED_PHRASE = rf"{_ALLOWED_PART}\s*(\w+\s*){{0,2}}{_CRACK}\w*|{_CRACK}\w*\s*(\w+\s*){{0,2}}{_ALLOWED_PART}"
+_ALLOWED_PHRASE = rf"{_ALLOWED_PART}(?:\s+\w+){{0,2}}\s*{_CRACK}\w*|{_CRACK}\w*(?:\s+\w+){{0,2}}\s*{_ALLOWED_PART}"
 _OTHER_FAULT = (r"(?<!не )(?<!ни )\b(неисправ\w*|сломан\w*|глючит|глюки|барахлит|перезагружа\w*|греется|"
                 r"вздул\w*|вздут\w*|погнут\w*|выключается сам\w*|отключается сам\w*|не видит|не ловит|"
                 r"не работа(?!ю\b|ем\b)\w*|нерабоч\w*|не функционир\w*|не заряжа\w*|дефект \w+ (платы|модуля))")
@@ -61,24 +65,14 @@ _GOOD = r"без_дефектов|идеал|отличн\w* состояни|х
 _BATTERY = re.compile(r"(?:акб|аккумулятор\w*|батаре\w*|емкост\w*)[^\d]{0,25}(\d{2,3})(?!\d)\s*(?:%|проц\w*)?")
 _PARAM_GOOD = {"новое", "отличное", "хорошее", "удовлетворительное", "как новое"}
 
-DEFECTS = {
-    "screen": "Разбит экран / стекло",
-    "back": "Разбита задняя крышка",
-    "unclear": "Состояние не описано (с пометкой ⚠️)",
-    "faceid": "Не работает Face ID",
-    "display": "Дисплей: полосы, пятна, тач",
-    "module": "Камера, динамик, сеть, кнопки",
-    "water": "Утопленник",
-    "dead": "Не включается / плата",
-    "parts": "На запчасти / донор",
-    "icloud": "iCloud заблокирован или чужой",
-    "nonorig": "Неоригинальные детали",
-    "repair": "«Требуется ремонт» без описания",
-    "lock": "Лочка / R-SIM",
-    "refurb": "Восстановленный / обменка",
-    "esim": "Только eSIM",
-    "other": "Прочие неисправности",
-}
+_SIM_WORD = r"(?<![a-zа-я])(?:сим(?!пат|метр)|sim|физ\w*[\s-]*(?:сим|sim))\w*"
+_SIM_DEAD = r"(?:не видит|не ловит|не работа\w*|нерабоч\w*)(?!\w)(?!\s*(?:сет[ьи]|связ))"
+_SIM_PART = (r"face|ф[еэ]йс|айди|камер|динамик|микрофон|тач|сенсор|кнопк|вспышк|wi-?fi|вай|блютуз|bluetooth|модем|звук|"
+             r"зарядк|экран|диспле")
+_SIM_GAP = rf"(?:(?!сет[ьи]|связ|{_SIM_PART})[^,.;!?\n]){{0,25}}"
+_SIM_FAULT = re.compile(rf"{_SIM_WORD}{_SIM_GAP}{_SIM_DEAD}|(?P<dead>{_SIM_DEAD}){_SIM_GAP}{_SIM_WORD}")
+_SIM_SUBJECT = re.compile(rf"(?:{_SIM_PART})[^,.;!?\n]{{0,25}}$")
+
 DEFAULT_ALLOWED = frozenset({"screen", "back", "unclear"})
 REASON_KEYS = {
     "не работает Face ID/датчики": "faceid", "не работает Face ID": "faceid", "проблемы с тачем": "display",
@@ -87,6 +81,8 @@ REASON_KEYS = {
     "заблокирован iCloud": "icloud", "чужой/взломанный iCloud": "icloud", "неоригинальные детали": "nonorig",
     "лочка/R-SIM": "lock", "восстановленный/обменка": "refurb", "только eSIM": "esim",
 }
+PROBLEMS = frozenset(REASON_KEYS.values()) | {"screen", "back", "unclear", "repair", "other"}
+ASK_SELLER = "уточнить у продавца"
 
 
 def blocked(reason: str | None, allowed=DEFAULT_ALLOWED) -> bool:
@@ -125,7 +121,7 @@ _FLAG_TOPICS = [
 
 
 def _phrases(text: str) -> list[str]:
-    return [p for p in re.split(r"[.!?;\n]+", strip_negations(normalize(text))) if p.strip()]
+    return [p for p in re.split(r"[.!?;\n]+", strip_negations(prepared(text))) if p.strip()]
 
 
 def flag_confirmed(flag: str, text: str) -> bool:
@@ -138,7 +134,7 @@ def flag_confirmed(flag: str, text: str) -> bool:
 
 
 def battery_percent(text: str) -> int | None:
-    m = _BATTERY.search(normalize(text))
+    m = _BATTERY.search(prepared(text))
     if m and 50 <= int(m.group(1)) <= 100:
         return int(m.group(1))
     return None
@@ -166,8 +162,12 @@ _NEGATIONS = [
     r"\b(проблем|нарекани\w*|вопросов|претензий)\b(\s+[\w-]+){0,4}?\s+(нет|не было|не возникало|не обнаружено)\b",
     r"не работают датчики или функции:?\s*(нет|все работают|отсутствуют|-)",
     r"(экран|корпус|дисплей|стекло|крышка)\s*:?\s*(без дефектов|идеальн\w*|как нов\w*|отличн\w*)",
-    r"(кабел\w*|зарядк\w*|провод\w*|блок\w*|чехл?\w*|коробк\w*|наушник\w*|адаптер\w*)\s*(\w+\s*){0,2}(не ?оригинал\w*|неоригинал\w*)",
+    r"(кабел\w*|зарядк\w*|провод\w*|блок\w*|чехл?\w*|коробк\w*|наушник\w*|адаптер\w*)(?:\s+\w+){0,2}\s*(не ?оригинал\w*|неоригинал\w*)",
 ]
+
+
+def prepared(text: str) -> str:
+    return _LONG_WORD.sub(lambda m: m.group(0)[:WORD_MAX], normalize((text or "")[:TEXT_MAX]))
 
 
 def strip_negations(s: str) -> str:
@@ -176,13 +176,24 @@ def strip_negations(s: str) -> str:
     return s
 
 
+def without_sim_trouble(s: str) -> str:
+    return _SIM_FAULT.sub(lambda m: m.group(0) if m.group("dead") and _SIM_SUBJECT.search(s, 0, m.start()) else " ", s)
+
+
+def _checks(s: str) -> tuple[bool, bool]:
+    return bool(re.search(_FACEID_OK, s)) or bool(re.search(_ALL_OK, s)), bool(re.search(_ICLOUD_OK, s))
+
+
+def confirmed(text: str) -> tuple[bool, bool]:
+    return _checks(without_sim_trouble(strip_negations(prepared(text))))
+
+
 def inspect_damage(text: str, condition: str = "", unclear_mode: str = "warn",
                    allowed=DEFAULT_ALLOWED) -> DamageResult:
-    s = strip_negations(normalize(text))
+    s = without_sim_trouble(strip_negations(prepared(text)))
     cond = normalize(condition).strip()
     battery = battery_percent(s)
-    icloud_ok = bool(re.search(_ICLOUD_OK, s))
-    faceid_ok = bool(re.search(_FACEID_OK, s)) or bool(re.search(_ALL_OK, s))
+    faceid_ok, icloud_ok = _checks(s)
     extra = []
     rest = s
     if re.search(_ICLOUD_BAD, s):
@@ -212,11 +223,11 @@ def inspect_damage(text: str, condition: str = "", unclear_mode: str = "warn",
     damage = []
     if re.search(_SCREEN, re.sub(_BACK_GLASS, " крышка ", cleaned)):
         if "screen" not in allowed:
-            return DamageResult(False, reason="разбит экран (выключено в фильтре)", battery=battery)
+            return DamageResult(False, reason="разбит экран", battery=battery)
         damage.append("разбит экран/стекло")
     if re.search(_BACK, cleaned):
         if "back" not in allowed:
-            return DamageResult(False, reason="разбита крышка (выключено в фильтре)", battery=battery)
+            return DamageResult(False, reason="разбита крышка", battery=battery)
         damage.append("разбита задняя крышка")
     if prot and not damage:
         warnings.append("разбито только защитное стекло")
@@ -233,24 +244,6 @@ def inspect_damage(text: str, condition: str = "", unclear_mode: str = "warn",
     if not (faceid_ok and icloud_ok):
         if unclear_mode == "skip":
             return DamageResult(False, tuple(damage), warnings, "Face ID/iCloud не подтверждены", battery, faceid_ok, icloud_ok)
-        warnings.append("уточнить у продавца: " + ", ".join(
+        warnings.append(ASK_SELLER + ": " + ", ".join(
             x for x, ok in (("Face ID", faceid_ok), ("iCloud", icloud_ok)) if not ok))
     return DamageResult(True, tuple(damage), warnings, "подходит", battery, faceid_ok, icloud_ok)
-
-
-def market_dirt(text: str, condition: str = "") -> str:
-    s = strip_negations(normalize(text))
-    if normalize(condition).strip() == "требуется ремонт":
-        return "требуется ремонт"
-    cleaned = re.sub(_PROT_BROKEN, " ", s)
-    if re.search(_SCREEN, re.sub(_BACK_GLASS, " крышка ", cleaned)):
-        return "разбит экран"
-    if re.search(_BACK, cleaned):
-        return "разбита крышка"
-    if re.search(_ICLOUD_BAD, s):
-        return "заблокирован iCloud"
-    return next((r for p, r in BAD if r != "__icloud__" and re.search(p, s)), "")
-
-
-def is_clean_for_market(text: str, condition: str = "") -> bool:
-    return not market_dirt(text, condition)

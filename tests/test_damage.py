@@ -1,4 +1,4 @@
-from bot.damage import inspect_damage, is_clean_for_market
+from bot.damage import ASK_SELLER, confirmed, inspect_damage
 
 
 def test_back_glass_confirmed():
@@ -38,12 +38,6 @@ def test_condition_param():
     assert not inspect_damage("Продаю", "Требуется ремонт").accepted
     assert inspect_damage("Продаю", "Отличное").accepted
     assert not inspect_damage("Продаю").accepted
-
-
-def test_market_clean():
-    assert is_clean_for_market("iPhone 14 Pro, без дефектов, оплата частями", "Отличное")
-    assert not is_clean_for_market("разбит экран")
-    assert not is_clean_for_market("что-то", "Требуется ремонт")
 
 
 def test_real_avito_faceid_wording():
@@ -111,3 +105,43 @@ def test_foreign_or_hacked_icloud_rejected():
 def test_honest_seller_phrases_not_rejected():
     for text in ("Отличное состояние, я не мошенник, всё работает", "Отличное состояние, не взломан, всё работает"):
         assert inspect_damage(text).accepted, text
+
+
+def test_physical_sim_trouble_is_not_a_fault():
+    for text in ("Физическую симку не видит, только eSIM", "Не ловит физ сим", "Сим-карту не видит", "Не видит SIM-карту",
+                 "Не работает физическая сим, связь только через esim", "Физ сим не работает, работает только есим",
+                 "nano-sim не определяет, симку не видит"):
+        dmg = inspect_damage(text, "Хорошее")
+        assert dmg.accepted and not dmg.damage, text
+        assert not any("неисправность" in w for w in dmg.warnings), text
+
+
+def test_network_trouble_is_still_a_fault():
+    for text in ("Не ловит сеть", "Не ловит сеть, сим видит", "Плохо ловит, не ловит сеть", "Сеть не ловит",
+                 "Не работает физическая кнопка", "Максимально не видит"):
+        assert not inspect_damage(text, "Хорошее").accepted, text
+    assert inspect_damage("Не ловит сеть", "Хорошее").reason == "неисправный модуль"
+
+
+def test_sim_words_do_not_hide_other_faults_next_to_them():
+    for text in ("Сим не ловит сеть", "Симка не ловит сеть", "Сим не работает связь"):
+        assert inspect_damage(f"Хорошее состояние, {text}", "Хорошее").reason == "неисправный модуль", text
+    for text, reason in (("Не работает Face ID сим любая", "не работает Face ID"), ("Не работает фейс айди сим видит", "не работает Face ID"),
+                         ("Камера не работает сим видит", "неисправный модуль"), ("Сим любая камера не работает", "неисправный модуль"),
+                         ("Симпатичный айфон динамик не работает", "неисправный модуль")):
+        assert inspect_damage(f"Хорошее состояние, {text}", "Хорошее").reason.startswith(reason), text
+    assert not inspect_damage("Хорошее состояние, не работает вай фай и сим", "Хорошее").accepted
+    for text in ("Face ID работает, сим не видит", "Камера отличная, не видит физ сим", "Сим не видит, связь есть"):
+        dmg = inspect_damage(text, "Хорошее")
+        assert dmg.accepted and not dmg.damage, text
+
+
+def test_confirmed_tells_what_the_seller_said_about_face_id_and_icloud():
+    assert confirmed("Face ID работает, iCloud чистый") == (True, True)
+    assert confirmed("Всё работает, торг") == (True, False)
+    assert confirmed("iCloud отвязан, состояние хорошее") == (False, True)
+    assert confirmed("Продаю iPhone 13") == (False, False)
+    for text in ("Face ID работает, iCloud чистый", "Продаю iPhone 13, всё работает"):
+        dmg = inspect_damage(text, "Отличное")
+        assert (dmg.faceid_ok, dmg.icloud_ok) == confirmed(text), text
+    assert inspect_damage("Отличное состояние, Face ID работает", "Отличное").warnings == [ASK_SELLER + ": iCloud"]

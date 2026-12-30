@@ -37,13 +37,10 @@ install -m 644 "$APP_DIR/deploy/avito-bot.service" /etc/systemd/system/avito-bot
 systemctl daemon-reload
 systemctl enable avito-bot
 
-if ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow 8080/tcp
-fi
-
 echo
 echo "Готово. Дальше:"
-echo "  1) nano $APP_DIR/.env  — проверьте HEADLESS=true, TG_PROXY= (пусто), PUBLIC_URL=http://IP_СЕРВЕРА:8080,"
+echo "  1) nano $APP_DIR/.env  — проверьте HEADLESS=true, TG_PROXY= (пусто),"
 echo "     PROXY_URL=http://логин:пароль@адрес:порт, PROXY_ROTATE_URL=ссылка смены IP, FREE_PROXIES=false"
+echo "     Страница капчи слушает 127.0.0.1:8080, наружу её отдаёт Caddy по https (PUBLIC_URL в службе); порт 8080 не открывайте"
 echo "  2) systemctl restart avito-bot, затем вход в Авито: /browser в Telegram → войти по ссылке → /resume"
 echo "  3) journalctl -u avito-bot -f   — лог в реальном времени (также $APP_DIR/data/bot.log)"

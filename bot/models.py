@@ -11,12 +11,29 @@ ALL_MODELS = [
     "14", "14 Plus", "14 Pro", "14 Pro Max",
     "15", "15 Plus", "15 Pro", "15 Pro Max",
     "16e", "16", "16 Plus", "16 Pro", "16 Pro Max",
-    "17", "Air", "17 Pro", "17 Pro Max",
+    "17", "17e", "Air", "17 Pro", "17 Pro Max",
+    "18 Pro", "18 Pro Max", "Duo",
 ]
 _VALID = {m.lower(): m for m in ALL_MODELS}
+_LINE_OF = {"X": 10, "XR": 10, "XS": 10, "XS Max": 10, "Air": 17, "Duo": 18}
+
+
+def model_line(model: str) -> int | None:
+    if model in _LINE_OF:
+        return _LINE_OF[model]
+    m = re.match(r"\d{2}", model)
+    return int(m.group()) if m else None
+
+
+LINES = sorted({model_line(m) for m in ALL_MODELS})
+
+
+def line_models(lines) -> list[str]:
+    wanted = set(lines)
+    return [m for m in ALL_MODELS if model_line(m) in wanted]
 
 _MODEL_RE = re.compile(
-    r"(?:iphone|айфон)\s*(?:(air)\b|([xх]s\s*max|[xх]s\s*мах|[xх]r\b|[xх]s\b|[xх]\b|10\b)|(1[1-7])(?!\d)\s*"
+    r"(?:iphone|айфон)\s*(?:(air|duo|fold)\b|([xх]s\s*max|[xх]s\s*мах|[xх]r\b|[xх]s\b|[xх]\b|10\b)|(1[1-8])(?!\d)\s*"
     r"(e\b|pro\s*max|promax|pro|plus|mini|air)?)"
 )
 _X = {"xsmax": "XS Max", "xsмax": "XS Max", "xr": "XR", "xs": "XS", "x": "X", "10": "X"}
@@ -33,7 +50,7 @@ _NOT_PHONE = re.compile(
 )
 _REJECT = [
     (re.compile(r"r-?sim|рсим|р-сим|(?<!раз)лочен|залочен|(?<!un)locked|под оператор|turbo ?sim"), "лочка/R-SIM"),
-    (re.compile(r"восстановл|\bреф\b|refurb|обменк|обменн|\bcpo\b"), "восстановленный/обменка"),
+    (re.compile(r"восстановлен(?!и)|\bреф\b|refurb|обменк|обменн|\bcpo\b"), "восстановленный/обменка"),
 ]
 
 
@@ -61,7 +78,7 @@ def _find_model(s: str) -> str | None:
     s = _en_variants(s)
     for m in _MODEL_RE.finditer(s):
         if m.group(1):
-            return "Air"
+            return "Air" if m.group(1) == "air" else "Duo"
         if m.group(2):
             return _X.get(re.sub(r"\s+", "", m.group(2)).translate(_X_LAT))
         num, var = m.group(3), (m.group(4) or "").replace("promax", "pro max")
@@ -97,23 +114,39 @@ def detect_phone(title: str, text: str = "") -> PhoneModel | None:
 
 _NOT_REJECT = re.compile(
     r"\b(не|ни разу не|никогда не|без|нет|никак\w*)\s+(\w+\s+){0,2}"
-    r"(r-?sim\w*|рсим\w*|р-сим\w*|лочен\w*|лочк\w*|залочен\w*|заблочен\w*|locked|восстановл\w*|реф\w*|refurb\w*|обменк\w*|"
-    r"обменн\w*|cpo)"
+    r"(r-?sim\w*|рсим\w*|р-сим\w*|лочен\w*|лочк\w*|залочен\w*|заблочен\w*|locked|оператор\w*|восстановл\w*|реф\w*|"
+    r"refurb\w*|обменк\w*|обменн\w*|cpo)(\s+под\s+оператор\w*)?"
     r"|\b(не|ни)\s+(на\s+)?(копи\w*|реплик\w*|муляж\w*|запчаст\w*|донор\w*)"
 )
 
 
+_ESIM_ONLY = re.compile(r"(?<!не )только (e-?sim|е-?сим|электронн\w* сим)|e-?sim[ -]?only|нет слота под (сим|sim)|без слота|"
+                        r"(нет|без) (физическ\w*|физ) (сим|sim)")
+
+
+def _esim_title(t: str) -> bool:
+    return "," in t and t.split(",")[-1].strip() == "esim"
+
+
+def _listing_text(t: str, text: str) -> str:
+    return _NOT_REJECT.sub(" ", t + "\n" + normalize(text))
+
+
+def esim_only(title: str, text: str = "") -> bool:
+    t = normalize(title)
+    return _esim_title(t) or bool(_ESIM_ONLY.search(_listing_text(t, text)))
+
+
 def reject_reason(title: str, text: str = "") -> str | None:
     t = normalize(title)
-    sim_part = t.split(",")[-1].strip() if "," in t else ""
-    if sim_part == "esim":
+    if _esim_title(t):
         return "только eSIM"
-    full = _NOT_REJECT.sub(" ", t + "\n" + normalize(text))
+    full = _listing_text(t, text)
     if _NOT_PHONE.search(full) and re.search(r"на запчаст|донор|копия|реплика|муляж", full):
         return "не телефон/запчасти"
     for rx, reason in _REJECT:
         if rx.search(full):
             return reason
-    if re.search(r"только esim|esim only|нет слота под сим|без слота", full):
+    if _ESIM_ONLY.search(full):
         return "только eSIM"
     return None

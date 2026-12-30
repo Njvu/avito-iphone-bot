@@ -1,17 +1,14 @@
-import asyncio
-from types import SimpleNamespace
-
 import bot.control as control
 import bot.monitor as mon
-from bot.config import settings
-from bot.damage import BAD, DEFAULT_ALLOWED, DEFECTS, REASON_KEYS, blocked, inspect_damage
+from bot.damage import BAD, DEFAULT_ALLOWED, PROBLEMS, REASON_KEYS, blocked, inspect_damage
 from bot.db import Store
 from bot.models import reject_reason
 
 
-def test_every_rejection_reason_has_a_switch():
+def test_every_rejection_reason_has_a_key():
     assert all(r in REASON_KEYS for _, r in BAD if r != "__icloud__")
-    assert set(REASON_KEYS.values()) <= set(DEFECTS) and DEFAULT_ALLOWED <= set(DEFECTS)
+    assert set(REASON_KEYS.values()) <= PROBLEMS and DEFAULT_ALLOWED <= PROBLEMS
+    assert PROBLEMS == set(REASON_KEYS.values()) | {"screen", "back", "unclear", "repair", "other"}
 
 
 def test_default_filter_keeps_current_behaviour():
@@ -34,34 +31,21 @@ def test_allowed_defect_passes_with_warning_and_disallowed_screen_rejects():
 def test_reject_reasons_follow_switches():
     reason = reject_reason("iPhone 13, 128 ГБ", "залочен под оператора")
     assert reason == "лочка/R-SIM" and blocked(reason) and not blocked(reason, DEFAULT_ALLOWED | {"lock"})
-    assert not blocked(None) and blocked("что-то новое", DEFAULT_ALLOWED | set(DEFECTS))
+    assert not blocked(None) and blocked("что-то новое", PROBLEMS)
 
 
-def test_filter_saved_in_store_and_used_by_monitor(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "admin_ids", {1})
-    store = Store(tmp_path / "t.sqlite")
-    m = mon.Monitor(None, store, None)
-    control.setup(store, m, lambda: "", lambda: asyncio.sleep(0))
-    assert m.allowed() == DEFAULT_ALLOWED
-    edits, answers = [], []
-
-    class Msg:
-        async def edit_text(self, text, **kw):
-            edits.append(kw["reply_markup"])
-
-    async def answer(text):
-        answers.append(text)
-
-    cb = SimpleNamespace(data="df:faceid", from_user=SimpleNamespace(id=1), message=Msg(), answer=answer)
-    asyncio.run(control.cb_filter(cb))
-    assert "faceid" in m.allowed() and answers
-    buttons = [b.text for row in edits[-1].inline_keyboard for b in row]
-    assert "✅ Не работает Face ID" in buttons and "❌ Утопленник" in buttons
-    cb.data = "df:*reset"
-    asyncio.run(control.cb_filter(cb))
-    assert m.allowed() == DEFAULT_ALLOWED
-    store.set_allowed_defects(set())
-    assert m.allowed() == frozenset() and "только целые" in control.filter_text()
+def test_old_admin_damage_filter_is_dropped_at_start(tmp_path):
+    path = tmp_path / "t.sqlite"
+    store = Store(path)
+    store.set_state("allowed_defects", "faceid,water")
+    store.set_state("paused", "1")
+    store.db.close()
+    for _ in range(2):
+        store = Store(path)
+        assert store.get_state("allowed_defects") is None and store.get_state("paused") == "1"
+        store.db.close()
+    assert not hasattr(mon.Monitor, "allowed") and not hasattr(Store, "allowed_defects")
+    assert not hasattr(control, "cb_filter") and "/filter" not in control.debug_help(True)
 
 
 def test_allowed_module_with_several_phrasings_is_not_caught_as_other_fault():

@@ -1,7 +1,6 @@
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from statistics import median, quantiles
 
 from bot.models import ALL_MODELS
 
@@ -10,6 +9,7 @@ CREATE TABLE IF NOT EXISTS listings (
     id TEXT PRIMARY KEY, url TEXT, model TEXT, storage_gb INTEGER, price INTEGER,
     region TEXT, clean INTEGER, seller TEXT, seen_at TEXT);
 CREATE INDEX IF NOT EXISTS ix_listings_ms ON listings(model, storage_gb, seen_at);
+CREATE INDEX IF NOT EXISTS ix_listings_region_seen ON listings(region, seen_at);
 CREATE TABLE IF NOT EXISTS sent (
     id TEXT PRIMARY KEY, model TEXT, storage_gb INTEGER, price INTEGER, seller TEXT,
     chat_id INTEGER, message_id INTEGER, sent_at TEXT);
@@ -17,34 +17,57 @@ CREATE TABLE IF NOT EXISTS sent_posts (id TEXT, chat_id INTEGER, message_id INTE
 CREATE TABLE IF NOT EXISTS checked (id TEXT PRIMARY KEY, price INTEGER, checked_at TEXT);
 CREATE TABLE IF NOT EXISTS tracked (model TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS repair (model TEXT PRIMARY KEY, screen INTEGER, back INTEGER);
-CREATE TABLE IF NOT EXISTS manual_market (model TEXT, storage_gb INTEGER, price INTEGER,
-    PRIMARY KEY(model, storage_gb));
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS shop_sellers (seller TEXT PRIMARY KEY, reason TEXT, added_at TEXT);
 CREATE TABLE IF NOT EXISTS avito_eval (model TEXT, storage_gb INTEGER, condition TEXT, min INTEGER, max INTEGER,
     updated_at TEXT, PRIMARY KEY(model, storage_gb, condition));
+CREATE TABLE IF NOT EXISTS avito_eval_city (city TEXT, model TEXT, storage_gb INTEGER, condition TEXT, min INTEGER,
+    max INTEGER, updated_at TEXT, PRIMARY KEY(city, model, storage_gb, condition));
+CREATE TABLE IF NOT EXISTS avito_eval_history (day TEXT, city TEXT, model TEXT, storage_gb INTEGER, condition TEXT,
+    min INTEGER, max INTEGER, PRIMARY KEY(day, city, model, storage_gb, condition));
+CREATE TRIGGER IF NOT EXISTS avito_eval_history_home AFTER INSERT ON avito_eval WHEN NEW.min > 0 BEGIN
+    INSERT OR REPLACE INTO avito_eval_history VALUES(substr(NEW.updated_at, 1, 10), '', NEW.model, NEW.storage_gb,
+        NEW.condition, NEW.min, NEW.max);
+END;
+CREATE TRIGGER IF NOT EXISTS avito_eval_history_city AFTER INSERT ON avito_eval_city WHEN NEW.min > 0 BEGIN
+    INSERT OR REPLACE INTO avito_eval_history VALUES(substr(NEW.updated_at, 1, 10), NEW.city, NEW.model, NEW.storage_gb,
+        NEW.condition, NEW.min, NEW.max);
+END;
+CREATE TABLE IF NOT EXISTS listing_states (id TEXT, at TEXT, state TEXT);
+CREATE INDEX IF NOT EXISTS ix_listing_states ON listing_states(id, at);
+CREATE INDEX IF NOT EXISTS ix_listing_states_at ON listing_states(at);
+CREATE INDEX IF NOT EXISTS ix_sent_seller ON sent(seller, sent_at);
+CREATE INDEX IF NOT EXISTS ix_sent_at ON sent(sent_at);
+CREATE INDEX IF NOT EXISTS ix_eval_history_key ON avito_eval_history(city, model, storage_gb, day);
+CREATE TABLE IF NOT EXISTS unverified_posts (id TEXT PRIMARY KEY, data TEXT, attempt INTEGER, due_at REAL);
 """
+LISTING_STATES_DAYS = 30
+LISTINGS_KEEP_DAYS = 90
 EVAL_HOURS = 48
-
-
-def iqr_filter(prices: list[int]) -> list[int]:
-    if len(prices) < 4:
-        return prices
-    q1, _, q3 = quantiles(prices, n=4)
-    lo, hi = q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)
-    return [p for p in prices if lo <= p <= hi]
+EVAL_FALLBACK_HOURS = 7 * 24
 
 
 class Store:
-    def __init__(self, path, regions: tuple[str, ...] = (), reseller_listings: int = 3):
-        self.regions = tuple(regions)
-        self.reseller_listings = reseller_listings
+    def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(SCHEMA)
-        if "avito_mark" not in {r[1] for r in self.db.execute("PRAGMA table_info(listings)")}:
+        if self.get_state("eval_history_v1") is None:
+            self.db.execute("INSERT OR IGNORE INTO avito_eval_history SELECT substr(updated_at, 1, 10), '', model, storage_gb, "
+                            "condition, min, max FROM avito_eval WHERE min>0")
+            self.db.execute("INSERT OR IGNORE INTO avito_eval_history SELECT substr(updated_at, 1, 10), city, model, storage_gb, "
+                            "condition, min, max FROM avito_eval_city WHERE min>0")
+            self.set_state("eval_history_v1", "1")
+        columns = {r[1] for r in self.db.execute("PRAGMA table_info(listings)")}
+        if "avito_mark" not in columns:
             self.db.execute("ALTER TABLE listings ADD COLUMN avito_mark TEXT DEFAULT ''")
+        if "last_at" not in columns:
+            self.db.execute("ALTER TABLE listings ADD COLUMN last_at TEXT")
+        self.db.execute("UPDATE listings SET last_at=? WHERE last_at IS NULL", (datetime.now().date().isoformat(),))
+        self.db.execute("CREATE INDEX IF NOT EXISTS ix_listings_last ON listings(last_at)")
         if self.get_state("tracked_init") is None:
             self.db.executemany("INSERT OR IGNORE INTO tracked VALUES(?)", [(m,) for m in ALL_MODELS])
             self.set_state("tracked_init", "1")
@@ -55,7 +78,25 @@ class Store:
         if self.get_state("tracked_v3") is None:
             self.db.executemany("INSERT OR IGNORE INTO tracked VALUES(?)", [(m,) for m in ALL_MODELS])
             self.set_state("tracked_v3", "1")
+        if self.get_state("tracked_v4") is None:
+            self.db.executemany("INSERT OR IGNORE INTO tracked VALUES(?)",
+                                [(m,) for m in ("17e", "18 Pro", "18 Pro Max", "Duo")])
+            self.set_state("tracked_v4", "1")
+        self.db.execute("DELETE FROM state WHERE key='allowed_defects'")
+        self._prune_states(datetime.now())
         self.db.commit()
+
+    def _prune_states(self, now: datetime) -> None:
+        self.db.execute("DELETE FROM listing_states WHERE at<?",
+                        ((now - timedelta(days=LISTING_STATES_DAYS)).isoformat(timespec="seconds"),))
+
+    def prune(self, now: datetime) -> int:
+        edge = (now - timedelta(days=LISTINGS_KEEP_DAYS)).date().isoformat()
+        with self.db:
+            gone = self.db.execute("DELETE FROM listings WHERE last_at<? AND id NOT IN (SELECT id FROM sent)", (edge,)).rowcount
+            self.db.execute("DELETE FROM checked WHERE checked_at<? AND id NOT IN (SELECT id FROM listings)", (edge,))
+            self._prune_states(now)
+        return gone
 
     def _one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()
@@ -72,19 +113,69 @@ class Store:
         self._do("INSERT OR REPLACE INTO state VALUES(?,?)", key, str(value))
 
     def save_listing(self, id, url, model, storage_gb, price, region, clean, seller="", avito_mark=""):
+        now = datetime.now()
         cur = self.db.execute(
-            "INSERT OR IGNORE INTO listings(id, url, model, storage_gb, price, region, clean, seller, seen_at, avito_mark)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (id, url, model, storage_gb, price, region, int(clean), seller, datetime.now().isoformat(), avito_mark))
+            "INSERT OR IGNORE INTO listings(id, url, model, storage_gb, price, region, clean, seller, seen_at, avito_mark, last_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (id, url, model, storage_gb, price, region, int(clean), seller, now.isoformat(), avito_mark, now.date().isoformat()))
         if not cur.rowcount:
-            self.db.execute("UPDATE listings SET price=?, clean=?, avito_mark=? WHERE id=?",
-                            (price, int(clean), avito_mark, id))
+            self.db.execute("UPDATE listings SET price=?, clean=?, avito_mark=?, last_at=? WHERE id=?",
+                            (price, int(clean), avito_mark, now.date().isoformat(), id))
         self.db.commit()
         return bool(cur.rowcount)
 
+    def note_listing(self, id, state):
+        last = self._one("SELECT state FROM listing_states WHERE id=? ORDER BY rowid DESC LIMIT 1", id)
+        if not last or last[0] != state:
+            self._do("INSERT INTO listing_states VALUES(?,?,?)", id, datetime.now().isoformat(timespec="seconds"), state)
+
+    def listing_history(self, id) -> list[tuple[str, str]]:
+        return [tuple(r) for r in self.db.execute("SELECT at, state FROM listing_states WHERE id=? ORDER BY rowid", (id,))]
+
+    def listing_info(self, id):
+        return self._one("SELECT url, model, storage_gb, price, region, seller, seen_at FROM listings WHERE id=?", id)
+
+    def save_unverified(self, id, data, attempt, due_at):
+        self._do("INSERT OR REPLACE INTO unverified_posts VALUES(?,?,?,?)", id, data, attempt, due_at)
+
+    def drop_unverified(self, id):
+        self._do("DELETE FROM unverified_posts WHERE id=?", id)
+
+    def unverified_posts(self) -> list[tuple]:
+        return [tuple(r) for r in self.db.execute("SELECT id, data, attempt, due_at FROM unverified_posts")]
+
     def save_eval(self, model, storage_gb, condition, low, high):
-        self._do("INSERT OR REPLACE INTO avito_eval VALUES(?,?,?,?,?,?)",
-                 model, storage_gb, condition, low, high, datetime.now().isoformat())
+        self._save_price("avito_eval", "", (model, storage_gb, condition), low, high)
+
+    def save_city_eval(self, city, model, storage_gb, condition, low, high):
+        self._save_price("avito_eval_city", city, (city, model, storage_gb, condition), low, high)
+
+    def _save_price(self, table, city, key, low, high):
+        moment = datetime.now()
+        now = moment.isoformat()
+        since = (moment - timedelta(hours=EVAL_FALLBACK_HOURS)).date().isoformat()
+        keep = low <= 0 and self._one("SELECT 1 FROM avito_eval_history WHERE day>? AND city=? AND model=? "
+                                      "AND storage_gb=? AND condition=?", since, city, *key[-3:]) is not None
+        columns = ("city, " if len(key) == 4 else "") + "model, storage_gb, condition"
+        self.db.execute(f"INSERT INTO {table} VALUES({','.join('?' * (len(key) + 3))}) ON CONFLICT({columns}) DO UPDATE SET "
+                        f"min=CASE WHEN ? THEN {table}.min ELSE excluded.min END, "
+                        f"max=CASE WHEN ? THEN {table}.max ELSE excluded.max END, "
+                        "updated_at=excluded.updated_at", (*key, low, high, now, keep, keep))
+        if low > 0:
+            self.db.execute("INSERT OR REPLACE INTO avito_eval_history VALUES(?,?,?,?,?,?,?)",
+                            (now[:10], city, *key[-3:], low, high))
+        self.db.commit()
+
+    def city_eval_fresh(self, city, model, storage_gb, condition, hours=24):
+        since = (datetime.now() - timedelta(hours=hours)).isoformat()
+        return bool(self._one("SELECT 1 FROM avito_eval_city WHERE city=? AND model=? AND storage_gb=? AND condition=? "
+                              "AND updated_at>=?", city, model, storage_gb, condition, since))
+
+    def get_city_eval(self, city, model, storage_gb, condition, hours=EVAL_HOURS):
+        since = (datetime.now() - timedelta(hours=hours)).isoformat()
+        row = self._one("SELECT min, max FROM avito_eval_city WHERE city=? AND model=? AND storage_gb=? AND condition=? "
+                        "AND updated_at>=? AND min>0", city, model, storage_gb, condition, since)
+        return (row[0], row[1]) if row else None
 
     def eval_fresh(self, model, storage_gb, condition, hours=24):
         since = (datetime.now() - timedelta(hours=hours)).isoformat()
@@ -110,13 +201,6 @@ class Store:
     def seen_at(self, id) -> str:
         row = self._one("SELECT seen_at FROM listings WHERE id=?", id)
         return row[0] if row else ""
-
-    def allowed_defects(self, default: frozenset[str]) -> frozenset[str]:
-        raw = self.get_state("allowed_defects")
-        return default if raw is None else frozenset(x for x in raw.split(",") if x)
-
-    def set_allowed_defects(self, allowed) -> None:
-        self.set_state("allowed_defects", ",".join(sorted(allowed)))
 
     def recent_sent(self, limit: int = 5) -> list[tuple]:
         return [tuple(r) for r in self.db.execute(
@@ -156,16 +240,6 @@ class Store:
     def evals_count(self):
         return self._one("SELECT COUNT(*) FROM avito_eval WHERE min>0")[0]
 
-    def evals_stale(self, models, hours=EVAL_HOURS) -> bool:
-        if not self.evals_count():
-            return True
-        if not models:
-            return False
-        since = (datetime.now() - timedelta(hours=hours)).isoformat()
-        marks = ",".join("?" * len(models))
-        return bool(self._one(f"SELECT 1 FROM avito_eval WHERE model IN ({marks}) AND updated_at<? LIMIT 1",
-                              *models, since))
-
     def add_shop(self, seller, reason):
         if seller:
             self._do("INSERT OR IGNORE INTO shop_sellers VALUES(?,?,?)", seller, reason, datetime.now().isoformat())
@@ -175,14 +249,12 @@ class Store:
         self.db.commit()
         return bool(cur.rowcount)
 
+    def blocked_sellers(self, reason: str) -> list[tuple[str, str]]:
+        return [tuple(r) for r in self.db.execute("SELECT seller, added_at FROM shop_sellers WHERE reason=? ORDER BY added_at DESC",
+                                                  (reason,))]
+
     def is_shop(self, seller):
         return bool(seller) and bool(self._one("SELECT 1 FROM shop_sellers WHERE seller=?", seller))
-
-    def shops_count(self):
-        return self._one("SELECT COUNT(*) FROM shop_sellers")[0]
-
-    def listings_count(self):
-        return self._one("SELECT COUNT(*) FROM listings")[0]
 
     def was_checked(self, id, price):
         row = self._one("SELECT price FROM checked WHERE id=?", id)
@@ -272,93 +344,10 @@ class Store:
         row = self._one("SELECT screen, back FROM repair WHERE model=?", model)
         return row if row else None
 
-    def set_manual_market(self, model, storage_gb, price):
-        if price:
-            self._do("INSERT OR REPLACE INTO manual_market VALUES(?,?,?)", model, storage_gb, price)
-        else:
-            self._do("DELETE FROM manual_market WHERE model=? AND storage_gb=?", model, storage_gb)
-
     def storages_seen(self, model):
         rows = self.db.execute(
             "SELECT DISTINCT storage_gb FROM listings WHERE model=? AND storage_gb>0 "
-            "UNION SELECT storage_gb FROM manual_market WHERE model=?",
+            "UNION SELECT storage_gb FROM avito_eval WHERE model=? AND storage_gb>0",
             (model, model))
         return sorted(r[0] for r in rows)
 
-    def _market_where(self, model, since, storage_gb=None, region=None, exclude_id=None):
-        sql = "model=? AND clean=1 AND seen_at>=? AND price>0 AND storage_gb>0"
-        args = [model, since]
-        if storage_gb:
-            sql += " AND storage_gb=?"
-            args.append(storage_gb)
-        if region:
-            sql += " AND region=?"
-            args.append(region)
-        elif self.regions:
-            sql += f" AND region IN ({','.join('?' * len(self.regions))})"
-            args += self.regions
-        if exclude_id:
-            sql += " AND id!=?"
-            args.append(exclude_id)
-        if self.reseller_listings:
-            sql += (" AND seller NOT IN (SELECT seller FROM listings WHERE seller!='' AND seen_at>=? "
-                    "GROUP BY seller HAVING COUNT(*)>=?)")
-            args += [(datetime.now() - timedelta(hours=24)).isoformat(), self.reseller_listings]
-        return sql, args
-
-    def _prices(self, model, storage_gb, since, region=None, exclude_id=None):
-        sql, args = self._market_where(model, since, storage_gb, region, exclude_id)
-        return [r[0] for r in self.db.execute(f"SELECT price FROM listings WHERE {sql}", args)]
-
-    def model_samples(self, model, hours=6, exclude_id=None):
-        since = (datetime.now() - timedelta(hours=hours)).isoformat()
-        sql, args = self._market_where(model, since, exclude_id=exclude_id)
-        return self._one(f"SELECT COUNT(*) FROM listings WHERE {sql}", *args)[0]
-
-    def avito_market(self, model, storage_gb, hours=24, discount=0.9, exclude_id=None):
-        if not storage_gb:
-            return None
-        since = (datetime.now() - timedelta(hours=hours)).isoformat()
-        sql = ("SELECT price FROM listings WHERE model=? AND storage_gb=? AND clean=1 AND avito_mark='market' "
-               "AND seen_at>=? AND price>0 AND id!=?")
-        args = [model, storage_gb, since, exclude_id or ""]
-        if self.regions:
-            sql += f" AND region IN ({','.join('?' * len(self.regions))})"
-            args += self.regions
-        prices = [r[0] for r in self.db.execute(sql, args)]
-        if not prices:
-            return None
-        mid = int(median(prices))
-        return {"price": int(mid * discount), "median": mid, "samples": len(prices), "source": "рынок Авито"}
-
-    def market(self, model, storage_gb, region=None, hours=6, min_samples=5, discount=0.9, exclude_id=None):
-        if not storage_gb:
-            for storage in self.storages_seen(model):
-                m = self.market(model, storage, region, hours, min_samples, discount, exclude_id)
-                if m["price"]:
-                    return {**m, "source": f"{m['source']}, для {storage} ГБ"}
-            return {"price": None, "median": None, "samples": 0, "source": "нет данных"}
-        row = self._one("SELECT price FROM manual_market WHERE model=? AND storage_gb=?", model, storage_gb)
-        if row:
-            return {"price": row[0], "median": row[0], "samples": 0, "source": "ручная цена"}
-        since = (datetime.now() - timedelta(hours=hours)).isoformat()
-        for reg, label in ((region, "по городу"), (None, "по всем городам")):
-            if (reg is None and region is None and label == "по городу") or (reg is None and self.regions == (region,)):
-                continue
-            prices = iqr_filter(self._prices(model, storage_gb, since, reg, exclude_id))
-            if prices and len(prices) >= min_samples:
-                return {"price": int(median(prices) * discount), "median": int(median(prices)),
-                        "samples": len(prices), "source": label}
-        return {"price": None, "median": None, "samples": 0, "source": "нет данных"}
-
-    def summary(self, models, hours=6, discount=0.9):
-        since = (datetime.now() - timedelta(hours=hours)).isoformat()
-        out = []
-        for model in models:
-            for (storage,) in self.db.execute(
-                    "SELECT DISTINCT storage_gb FROM listings WHERE model=? AND clean=1 AND seen_at>=? ORDER BY storage_gb",
-                    (model, since)).fetchall():
-                prices = iqr_filter(self._prices(model, storage, since))
-                if prices:
-                    out.append((model, storage, int(median(prices) * discount), min(prices), max(prices), len(prices)))
-        return out
