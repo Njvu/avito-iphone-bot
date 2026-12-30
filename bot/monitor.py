@@ -26,7 +26,8 @@ from bot.config import CITY, REGIONS, ROOT, settings
 from bot.damage import BAD, DEFAULT_ALLOWED, blocked, flag_confirmed, inspect_damage
 from bot.db import EVAL_FALLBACK_HOURS, EVAL_HOURS, Store
 from bot.drops import PriceDrops
-from bot.matching import CITIES, city_of, searches_of
+from bot.i18n import plural, shown, tr
+from bot.matching import CITIES, city_name, city_of, searches_of
 from bot.evaluation import EVAL_CONDITIONS, LANE_OUT_SEC, LANE_STREAK, NEIGHBORS, AvitoEvaluation, eval_condition, eval_price, why
 from bot.models import ALL_MODELS, detect_phone, reject_reason
 from bot.parser import Card, is_closed, parse_item, parse_search
@@ -53,19 +54,13 @@ SHOP = re.compile(
 def published_text(ts: float, now: datetime | None = None) -> str:
     moment = datetime.fromtimestamp(ts)
     days = ((now or datetime.now()).date() - moment.date()).days
-    day = "сегодня" if days == 0 else "вчера" if days == 1 else f"{moment:%d.%m}"
-    return f"{day} в {moment:%H:%M}"
+    day = tr("сегодня") if days == 0 else tr("вчера") if days == 1 else f"{moment:%d.%m}"
+    return tr("{0} в {1:%H:%M}", day, moment)
 
 
 def eval_window(now: datetime) -> bool:
     start, end = settings.avito_eval_hour, settings.avito_eval_end_hour
     return not 0 <= start < end <= 24 or start <= now.hour < end
-
-
-def plural(n: int, one: str, few: str, many: str) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return one
-    return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
 
 def raised_age(card: Card) -> str:
@@ -79,14 +74,21 @@ def raised_age(card: Card) -> str:
     return f"{days} {plural(days, 'день', 'дня', 'дней')}"
 
 
+def place_of(card: Card, region: str) -> str:
+    city, spot = city_name(region), card.location
+    if not spot or region.lower() not in spot.lower():
+        return f"{city}, {spot}" if spot else city
+    return spot if city == region else re.sub(re.escape(region), lambda _: city, spot, flags=re.I)
+
+
 def money(n: int | float | None) -> str:
     return f"{int(n):,} ₽".replace(",", " ") if n is not None else "—"
 
 
 def fmt_storage(gb: int) -> str:
     if not gb:
-        return "память ?"
-    return f"{gb // 1024} ТБ" if gb >= 1024 else f"{gb} ГБ"
+        return tr("память ?")
+    return tr("{0} ТБ", gb // 1024) if gb >= 1024 else tr("{0} ГБ", gb)
 
 
 def is_night(now: datetime | None = None) -> bool:
@@ -287,16 +289,15 @@ def price_anomalies(rows) -> list[str]:
     for (city, model, storage, cond), best in sorted(mids.items()):
         if cond != "Отличное":
             continue
-        where = f"{city}, iPhone {model} {fmt_storage(storage)}"
+        where = f"{city_name(city)}, iPhone {model} {fmt_storage(storage)}"
         good = mids.get((city, model, storage, "Хорошее"))
         if good and best > good * (1 + EXCELLENT_GAP):
-            found.append(f"{where}: «Отличное» {money(best)} дороже «Хорошего» {money(good)} "
-                         f"на {round((best - good) * 100 / good)}%")
+            found.append(tr("{0}: «Отличное» {1} дороже «Хорошего» {2} на {3}%", where, money(best), money(good), round((best - good) * 100 / good)))
         if good and good > best:
-            found.append(f"{where}: «Хорошее» {money(good)} дороже «Отличного» {money(best)}")
+            found.append(tr("{0}: «Хорошее» {1} дороже «Отличного» {2}", where, money(good), money(best)))
         top = mids.get((city, f"{model} Max", storage, "Отличное")) if model.endswith(" Pro") else None
         if top and best > top:
-            found.append(f"{where}: «Отличное» {money(best)} дороже iPhone {model} Max той же памяти ({money(top)})")
+            found.append(tr("{0}: «Отличное» {1} дороже iPhone {2} Max той же памяти ({3})", where, money(best), model, money(top)))
     return found
 
 
@@ -436,8 +437,8 @@ class Monitor:
         self.store.set_state(PRICE_CHECK_KEY, day)
         lines = found[:PRICE_CHECK_LINES]
         if len(found) > PRICE_CHECK_LINES:
-            lines.append(f"…и ещё {len(found) - PRICE_CHECK_LINES}")
-        await self.notify_owners(f"⚠️ Проверка базы цен Авито: подозрительные оценки после обновления ({len(found)}):\n"
+            lines.append(tr("…и ещё {0}", len(found) - PRICE_CHECK_LINES))
+        await self.notify_owners(tr("⚠️ Проверка базы цен Авито: подозрительные оценки после обновления ({0}):\n", len(found))
                                  + "\n".join(lines))
         return found
 
@@ -460,9 +461,9 @@ class Monitor:
         if self.store.get_state(EVAL_ALARM_KEY) == day:
             return
         self.store.set_state(EVAL_ALARM_KEY, day)
-        await self.notify_admins(f"⚠️ База цен Авито сегодня не обновилась до конца: обновлено {total}, "
-                                 f"последнее обновление {when}. Пока беру прошлые цены (до 7 дней). "
-                                 "Обновить вручную: /prices")
+        await self.notify_admins(tr("⚠️ База цен Авито сегодня не обновилась до конца: обновлено {0}, последнее обновление {1}. "
+                                    "Пока беру прошлые цены (до 7 дней). Обновить вручную: /prices",
+                                    total, when))
 
     async def refresh_prices(self, force: bool = True, since: datetime | None = None,
                              models: list[str] | None = None) -> int | None:
@@ -724,8 +725,9 @@ class Monitor:
         if ip.startswith("?"):
             log.warning("Страну IP узнать не удалось: %s", ip)
         elif not ip.startswith("RU"):
-            await self.notify_admins(f"⚠️ Авито видит IP не из России: {ip}. Возможна блокировка. "
-                                     "Проверьте, что VPN не работает в режиме TUN / exit node.")
+            await self.notify_admins(tr("⚠️ Авито видит IP не из России: {0}. Возможна блокировка. Проверьте, что VPN не работает в "
+                                        "режиме TUN / exit node.",
+                                        ip))
         if self.feed and (self.drops is None or self.drops.done()):
             self.drops = self.in_background(PriceDrops(self, self.feed).run(), "Снижения цен")
         while True:
@@ -775,17 +777,18 @@ class Monitor:
 
     def no_login_text(self, lane: Lane) -> str:
         if len(self.lanes) < 2:
-            return NO_LOGIN_TEXT
-        text = LANE_NO_LOGIN_TEXT.format(n=lane.n, how=LANE_LOGIN_HOW.get(lane.n, f"/browser{lane.n} в личке с ботом"))
+            return tr(NO_LOGIN_TEXT)
+        text = tr(LANE_NO_LOGIN_TEXT).format(
+            n=lane.n, how=tr(LANE_LOGIN_HOW[lane.n]) if lane.n in LANE_LOGIN_HOW else tr("/browser{0} в личке с ботом", lane.n))
         if not lane.lost_lead:
             return text
         left = self.leaders()
-        what = (f"города остаются у ведущей линии {left[0].n}" if left
-                else "бот перешёл на деление городов поровну между линиями")
-        return text + LEAD_LOST_TEXT.format(n=lane.n, what=what, cmd="/browser" if lane.n == 1 else f"/browser{lane.n}")
+        what = (tr("города остаются у ведущей линии {0}", left[0].n) if left
+                else tr("бот перешёл на деление городов поровну между линиями"))
+        return text + tr(LEAD_LOST_TEXT).format(n=lane.n, what=what, cmd="/browser" if lane.n == 1 else f"/browser{lane.n}")
 
     def login_back_text(self, lane: Lane) -> str:
-        return LOGIN_BACK_TEXT if len(self.lanes) < 2 else LANE_LOGIN_BACK_TEXT.format(n=lane.n)
+        return tr(LOGIN_BACK_TEXT) if len(self.lanes) < 2 else tr(LANE_LOGIN_BACK_TEXT).format(n=lane.n)
 
     @staticmethod
     def cleared_note(avito) -> str:
@@ -847,7 +850,7 @@ class Monitor:
         if self.remote:
             self.remote.close()
         log.info("Ссылка на браузер истекла без /resume — снимаю паузу")
-        await self.notify_admins("▶️ Ссылка на браузер бота истекла, а /resume не пришёл — поиск снова запущен.")
+        await self.notify_admins(tr("▶️ Ссылка на браузер бота истекла, а /resume не пришёл — поиск снова запущен."))
 
     def recycle_tab(self):
         now = time.monotonic()
@@ -910,21 +913,21 @@ class Monitor:
 
     def rhythm(self) -> str:
         if not settings.fast_interval_sec:
-            return f"полный проход раз в {settings.check_interval_min}–{settings.check_interval_max} мин"
+            return tr("полный проход раз в {0}–{1} мин", settings.check_interval_min, settings.check_interval_max)
         if is_night() and settings.night_fast_sec:
-            fast = f"ночь: 1-я стр. раз в {settings.night_fast_sec} с"
+            fast = tr("ночь: 1-я стр. раз в {0} с", settings.night_fast_sec)
         else:
             base = max(self.fast_base(), json_gap()[0]) if settings.fast_json else self.fast_base()
-            how = "JSON" if settings.fast_json else "страница"
-            fast = f"1-я стр. раз в ~{base:.0f} с ({how})"
+            how = "JSON" if settings.fast_json else tr("страница")
+            fast = tr("1-я стр. раз в ~{0:.0f} с ({1})", base, how)
             left = self.slowed_until() - time.monotonic()
             if left > 0:
-                fast += f", после блока ×{settings.block_slowdown_factor:g} ещё {left / 60:.0f} мин"
+                fast += tr(", после блока ×{0:g} ещё {1:.0f} мин", settings.block_slowdown_factor, left / 60)
         models = len(self.store.tracked())
         if settings.fast_json and settings.model_sweep > 0 and models:
-            fast += f" + по 1 модели (круг ~{models / settings.model_sweep * self.fast_base() / 60:.0f} мин)"
+            fast += tr(" + по 1 модели (круг ~{0:.0f} мин)", models / settings.model_sweep * self.fast_base() / 60)
         deep = max(0.0, self.next_deep - time.monotonic())
-        return f"{fast}; полный проход 5 стр. раз в {settings.check_interval_min} мин (через {deep / 60:.0f} мин)"
+        return tr("{0}; полный проход 5 стр. раз в {1} мин (через {2:.0f} мин)", fast, settings.check_interval_min, deep / 60)
 
     def interval(self) -> float:
         lo = settings.check_interval_min
@@ -974,9 +977,9 @@ class Monitor:
         mins = random.randint(settings.block_pause_min, max(settings.block_pause_min, settings.block_pause_max))
         self.status["pause_until"] = datetime.now().timestamp() + mins * 60
         log.warning("Все прокси заблокированы, пауза %s мин", mins)
-        await self.notify_admins(f"⛔ Авито заблокировал все доступные IP ({e}).\n"
-                                 f"Бот подождёт {mins} мин и попробует снова. "
-                                 "Свои прокси можно добавить в PROXY_LIST (.env).")
+        await self.notify_admins(tr("⛔ Авито заблокировал все доступные IP ({0}).\nБот подождёт {1} мин и попробует снова. Свои "
+                                    "прокси можно добавить в PROXY_LIST (.env).",
+                                    shown(e), mins))
         for _ in range(mins * 3):
             await asyncio.sleep(20)
             if self.helpers(self.main) or not empty and not settings.headless and not await self.avito.page_blocked():
@@ -1467,23 +1470,23 @@ class Monitor:
 
     def lane_state(self, lane: Lane) -> str:
         if lane.broken:
-            return "сбой, перезапуск"
+            return tr("сбой, перезапуск")
         if lane.away:
             left = self.ready_at.get(lane.proxy, 0.0) - time.monotonic()
-            return (("прокси не отвечает" if lane.down else "блок") + ", меняет IP"
-                    + (f" (ещё ~{left:.0f} с)" if left > 0 else ""))
+            return ((tr("прокси не отвечает") if lane.down else tr("блок")) + tr(", меняет IP")
+                    + (tr(" (ещё ~{0:.0f} с)", left) if left > 0 else ""))
         if lane is self.main and self.unblocking:
-            return "блок, разбирается"
+            return tr("блок, разбирается")
         if lane.probing:
-            return "проверяет связь после смены IP"
+            return tr("проверяет связь после смены IP")
         if lane is not self.main and not lane.started:
-            return "запускается"
+            return tr("запускается")
         if lane in self.leaders():
             left = lane.brake_until - time.monotonic()
-            return "ведущая (вход)" + (f", прежний темп ещё ~{left / 60:.0f} мин" if left > 0 else "")
+            return tr("ведущая (вход)") + (tr(", прежний темп ещё ~{0:.0f} мин", left / 60) if left > 0 else "")
         if lane in self.partners(self.leaders()):
-            return "напарница (без входа, без блоков)"
-        return "запасная" if self.backing(lane) else "работает"
+            return tr("напарница (без входа, без блоков)")
+        return tr("запасная") if self.backing(lane) else tr("работает")
 
     def lanes_view(self) -> list[dict]:
         return [{"n": lane.n, "proxy": mask(lane.proxy), "cities": [CITIES[key] for key in self.lane_cities(lane)],
@@ -1580,18 +1583,17 @@ class Monitor:
                 elif text:
                     if await self.avito.submit_captcha(text):
                         log.info("Капча принята")
-                        await self.captcha.notify(admins, "✅ Капча принята, продолжаю мониторинг.")
+                        await self.captcha.notify(admins, tr("✅ Капча принята, продолжаю мониторинг."))
                         return True
-                    await self.captcha.ask(await self.avito.captcha_image(), admins, kind, link, owners, note="❌ Не подошло.\n")
+                    await self.captcha.ask(await self.avito.captcha_image(), admins, kind, link, owners, note=tr("❌ Не подошло.\n"))
                 elif not await self.avito.page_blocked():
                     log.info("Капча решена, доступ к Авито восстановлен")
-                    await self.captcha.notify(admins, "✅ Капча решена, продолжаю мониторинг.")
+                    await self.captcha.notify(admins, tr("✅ Капча решена, продолжаю мониторинг."))
                     return True
             self.store.set_state("captcha_muted_until", time.time() + settings.captcha_cooldown_min * 60)
             log.info("Капчу не решили за %s мин — следующая не раньше чем через %s мин, жду новые IP",
                      settings.captcha_wait_min, settings.captcha_cooldown_min)
-            await self.captcha.notify(admins, f"⌛ Капчу не решили — продолжаю менять IP, "
-                                              f"новую капчу пришлю не раньше чем через {settings.captcha_cooldown_min} мин.")
+            await self.captcha.notify(admins, tr("⌛ Капчу не решили — продолжаю менять IP, новую капчу пришлю не раньше чем через {0} мин.", settings.captcha_cooldown_min))
             return False
         except Exception as e:
             log.warning("Ошибка при решении капчи админом: %s", e)
@@ -2089,9 +2091,10 @@ class Monitor:
             self.empty_alarmed.add(region)
             log.error("%s: Авито %s раз подряд отдал пустую выдачу", rname, empty)
             changes = (self._rotating() or self.spare(self.avito.proxy)) if lane is self.main else self.rotates(lane.proxy)
-            plan = "Бот меняет IP и пробует дальше" if changes else "Бот сменит прокси или подождёт и попробует снова"
-            await self.notify_admins(f"⚠️ Авито {empty} раз подряд отдаёт пустую выдачу ({rname}). "
-                                     f"{plan} — если не пройдёт, загляните в браузер бота.")
+            plan = tr("Бот меняет IP и пробует дальше") if changes else tr("Бот сменит прокси или подождёт и попробует снова")
+            await self.notify_admins(tr("⚠️ Авито {0} раз подряд отдаёт пустую выдачу ({1}). {2} — если не пройдёт, загляните в браузер "
+                                        "бота.",
+                                        empty, city_name(rname), plan))
         if empty >= EMPTY_BLOCK:
             raise EmptyResults("пустая выдача")
 
@@ -2182,50 +2185,50 @@ class Monitor:
     async def explain(self, url: str) -> list[str]:
         html = await self.avito.fetch(url, aux=True)
         if is_closed(html):
-            return ["❌ Объявление снято с публикации"]
+            return [tr("❌ Объявление снято с публикации")]
         item = parse_item(html)
         params_text = "\n".join(f"{k}: {v}" for k, v in item.params.items())
         full = f"{item.title}\n{item.description}\n{params_text}"
         condition = item.params.get("Состояние", "")
-        lines = [f"📄 {item.title or '?'}", f"💰 {money(item.price)} · состояние «{condition or 'не указано'}»",
-                 f"🕒 {item.posted or '?'} · 👤 {item.seller or '?'} ({item.seller_label or 'метка не видна'})"]
+        lines = [f"📄 {item.title or '?'}", tr("💰 {0} · состояние «{1}»", money(item.price), shown(condition) or tr("не указано")),
+                 f"🕒 {shown(item.posted or '?')} · 👤 {item.seller or '?'} ({shown(item.seller_label) or tr('метка не видна')})"]
         problems = []
         phone = detect_phone(item.title, full)
         if not phone:
-            problems.append("модель не распознана или это не iPhone X–18")
+            problems.append(tr("модель не распознана или это не iPhone X–18"))
         else:
             lines.append(f"📱 iPhone {phone.model}, {fmt_storage(phone.storage_gb)}")
             if phone.model not in self.store.tracked():
-                problems.append(f"модель {phone.model} выключена в /list")
+                problems.append(tr("модель {0} выключена в /list", phone.model))
         seller_url = item.seller_url
         if item.seller_label and "частн" not in item.seller_label.lower():
-            problems.append(f"продавец не частное лицо («{item.seller_label}»)")
+            problems.append(tr("продавец не частное лицо («{0}»)", shown(item.seller_label)))
         if seller_url and self.store.is_shop(seller_url):
-            problems.append("продавец в чёрном списке магазинов (/unblock ссылка)")
+            problems.append(tr("продавец в чёрном списке магазинов (/unblock ссылка)"))
         if is_shop_text(full):
-            problems.append("текст похож на магазин")
+            problems.append(tr("текст похож на магазин"))
         reject = reject_reason(item.title, full)
         if blocked(reject, DEFAULT_ALLOWED):
-            problems.append(f"отсев: {reject}")
+            problems.append(tr("отсев: {0}", shown(reject)))
         dmg, _ = self.assess(full, condition)
         if not dmg.accepted:
-            problems.append(f"состояние/поломка: {dmg.reason}")
+            problems.append(tr("состояние/поломка: {0}", shown(dmg.reason)))
         elif dmg.warnings:
-            lines.append("⚠️ " + "; ".join(dmg.warnings))
+            lines.append("⚠️ " + "; ".join(map(shown, dmg.warnings)))
         if phone:
             market = self.eval_market(phone, eval_condition(condition))
             if not market:
-                problems.append("нет вилки калькулятора для этой модели/памяти")
+                problems.append(tr("нет вилки калькулятора для этой модели/памяти"))
             elif item.price:
                 need = settings.min_profit_broken if dmg.damage else settings.min_profit
                 limit = market["max"] - need
-                lines.append(f"📊 вилка «{market['condition']}»: {market['min']:,}–{market['max']:,} ₽, порог {limit:,} ₽"
+                lines.append(tr("📊 вилка «{0}»: {1:,}–{2:,} ₽, порог {3:,} ₽", shown(market["condition"]), market['min'], market['max'], limit)
                              .replace(",", " "))
                 if item.price > limit:
-                    problems.append(f"дороже порога на {money(item.price - limit)}")
+                    problems.append(tr("дороже порога на {0}", money(item.price - limit)))
                 else:
-                    lines.append("🔥 НИЖЕ РЫНКА" if item.price < market["min"] else "✅ В РЫНКЕ")
-        lines.append("❌ Не прошло бы: " + "; ".join(problems) if problems else "✅ Прошло бы — бот опубликует")
+                    lines.append(tr("🔥 НИЖЕ РЫНКА") if item.price < market["min"] else tr("✅ В РЫНКЕ"))
+        lines.append(tr("❌ Не прошло бы: ") + "; ".join(problems) if problems else tr("✅ Прошло бы — бот опубликует"))
         return lines
 
     def eval_market(self, phone, condition: str, region: str | None = None) -> dict | None:
@@ -2257,7 +2260,7 @@ class Monitor:
     async def report_price_drop(self, card: Card, old_price: int, posts: list[tuple[int, int]]):
         if card.price >= old_price:
             return
-        text = f"📉 Цена снижена: {money(old_price)} → {money(card.price)}"
+        text = tr("📉 Цена снижена: {0} → {1}", money(old_price), money(card.price))
         for chat_id, mid in posts:
             try:
                 await self.bot.send_message(chat_id, text, reply_to_message_id=mid, request_timeout=PRICE_DROP_TIMEOUT)
@@ -2612,41 +2615,40 @@ class Monitor:
         header = ""
         price_line = f"💰 {money(card.price)}"
         if market:
-            header = "🔥 НИЖЕ РЫНКА" if card.price < market["min"] else "✅ В РЫНКЕ"
-            used = f", по «{market['condition']}»" if market["condition"] != market["wanted"] else ""
+            header = tr("🔥 НИЖЕ РЫНКА") if card.price < market["min"] else tr("✅ В РЫНКЕ")
+            used = tr(", по «{0}»", shown(market["condition"])) if market["condition"] != market["wanted"] else ""
             low = f"{market['min']:,}".replace(",", " ")
-            price_line = (f"💰 {money(card.price)} (рынок Авито {low}–{money(market['max'])}, "
-                          f"средняя {money(market['median'])}{used})")
+            price_line = (tr("💰 {0} (рынок Авито {1}–{2}, средняя {3}{4})", money(card.price), low, money(market['max']), money(market['median']), used))
         when = published_text(card.published) if card.published else posted or card.date
         if self.post_delay(card, coarse=False) > OLD_POST_SEC:
-            lines = [f"🕰 СТАРОЕ ОБЪЯВЛЕНИЕ — опубликовано {when or 'давно'}"]
+            lines = [tr("🕰 СТАРОЕ ОБЪЯВЛЕНИЕ — опубликовано {0}", shown(when) or tr("давно"))]
         elif raised_age(card):
-            lines = [f"🕰 ПОДНЯТО — объявлению {raised_age(card)}"]
+            lines = [tr("🕰 ПОДНЯТО — объявлению {0}", raised_age(card))]
         else:
             lines = []
         lines += [header] if header else []
         lines += [f"📱 iPhone {phone.model}, {fmt_storage(phone.storage_gb)}", price_line]
         for w in dmg.warnings:
-            lines.append(f"⚠️ {w}")
-        known = [x for x, ok in (("Face ID", dmg.faceid_ok), ("iCloud чистый", dmg.icloud_ok)) if ok]
+            lines.append(f"⚠️ {shown(w)}")
+        known = [x for x, ok in (("Face ID", dmg.faceid_ok), (tr("iCloud чистый"), dmg.icloud_ok)) if ok]
         if known:
             lines.append("✅ " + ", ".join(known))
         if dmg.battery:
-            lines.append(f"🔋 АКБ {dmg.battery}%")
+            lines.append(tr("🔋 АКБ {0}%", dmg.battery))
         if ai:
             if ai.get("suitable") is True and ai.get("verdict"):
                 lines.append(f"🤖 {ai['verdict']}"[:300])
             else:
-                lines.append("🤖 ИИ: других поломок не найдено")
+                lines.append(tr("🤖 ИИ: других поломок не найдено"))
         elif settings.ai_provider.lower() != "none":
-            lines.append("🤖 ИИ недоступен — проверено по ключевым словам")
+            lines.append(tr("🤖 ИИ недоступен — проверено по ключевым словам"))
         quote = " ".join(description.split())
         if quote:
             lines.append("📝 «" + (quote[:220] + "…" if len(quote) > 220 else quote) + "»")
         if when:
-            lines.append(f"🕒 {when}")
-        place = region if not card.location or region.lower() in card.location.lower() else f"{region}, {card.location}"
-        lines.append(f"📍 {place} · {'компания' if company else 'частное лицо'}" + (f" ({seller})" if seller else ""))
+            lines.append(f"🕒 {shown(when)}")
+        who = tr("компания") if company else tr("частное лицо")
+        lines.append(f"📍 {place_of(card, region)} · {who}" + (f" ({seller})" if seller else ""))
         lines.append(f"🔗 {card.url}")
         return "\n".join(lines)[:1024]
 

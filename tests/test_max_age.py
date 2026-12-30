@@ -244,7 +244,7 @@ def test_group_posting_ignores_the_user_age_rule(tmp_path, monkeypatch):
 def test_search_editor_says_only_fresh_listings_arrive():
     app = (ROOT / "webapp" / "app.js").read_text(encoding="utf-8")
     editor = app.split("function renderSearchEditorNow", 1)[1].split("function renderSearchEditor()", 1)[0]
-    assert f'<div class="tiny field-hint">{HINT}.</div>' in editor
+    assert f"<div class=\"tiny field-hint\">${{t('{HINT}.')}}</div>" in editor
 
 
 @pytest.mark.parametrize("label, instant", [("1 минуту назад", [[1]]), ("", [])])

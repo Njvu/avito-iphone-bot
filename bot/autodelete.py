@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from bot.i18n import tr
 
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -55,7 +56,7 @@ def set_hours(uid: int, hours: int) -> None:
 
 
 def result(hours: int) -> str:
-    return f"Служебные сообщения удалятся через {CHOICES[hours]}" if hours else f"{TITLE} выключено"
+    return tr("Служебные сообщения удалятся через {0}", tr(CHOICES[hours])) if hours else tr("{0} выключено", tr(TITLE))
 
 
 def ids_of(sent) -> list[int]:
@@ -139,11 +140,11 @@ async def loop(bot) -> None:
 
 def text(uid: int) -> str:
     hours = hours_of(uid)
-    return f"🧹 {TITLE}: {'через ' + CHOICES[hours] if hours else 'выключено'}.\n{HINT}."
+    return f"🧹 {tr(TITLE)}: {tr("через {0}", tr(CHOICES[hours])) if hours else tr("выключено")}.\n{tr(HINT)}."
 
 
 def markup(uid: int) -> InlineKeyboardMarkup:
     current = hours_of(uid)
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=("✅ " if hours == current else "") + title,
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=("✅ " if hours == current else "") + tr(title),
                                                                        callback_data=f"{PREFIX}{hours}")
                                                   for hours, title in CHOICES.items()]])

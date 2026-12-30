@@ -7,6 +7,7 @@ import time
 import httpx
 
 from bot.config import settings
+from bot.i18n import english
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ iCloud/Apple ID, «не помню пароль»; неоригинальные 
 
 Объявление:
 """
+
+
+def prompt(text: str) -> str:
+    return (PROMPT.replace("кратко по-русски, 1 предложение", "short, in English, 1 sentence") if english() else PROMPT) + text
 
 
 class AIError(Exception):
@@ -71,7 +76,7 @@ def _check(r: httpx.Response) -> httpx.Response:
 
 
 async def _openai(text: str, images: list[bytes]) -> dict | None:
-    content = [{"type": "text", "text": PROMPT + text}]
+    content = [{"type": "text", "text": prompt(text)}]
     content += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in _b64(images)]
     headers = {"Authorization": f"Bearer {settings.ai_api_key}"}
     url = settings.ai_base_url.rstrip("/") + "/chat/completions"
@@ -102,7 +107,7 @@ async def _ollama(text: str, images: list[bytes]) -> dict | None:
         "stream": False,
         "format": "json",
         "options": {"temperature": 0, "num_ctx": 8192},
-        "messages": [{"role": "user", "content": PROMPT + text, "images": _b64(images)}],
+        "messages": [{"role": "user", "content": prompt(text), "images": _b64(images)}],
     }
     async with httpx.AsyncClient(timeout=180, trust_env=False) as c:
         r = _check(await c.post(settings.ollama_url.rstrip("/") + "/api/chat", json=payload))
@@ -118,7 +123,7 @@ async def _claude(text: str, images: list[bytes]) -> dict | None:
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key or None, **kwargs)
     content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
                for b in _b64(images)]
-    content.append({"type": "text", "text": PROMPT + text})
+    content.append({"type": "text", "text": prompt(text)})
     resp = await client.messages.create(
         model=settings.claude_model, max_tokens=2000, output_config={"effort": "low"},
         messages=[{"role": "user", "content": content}])

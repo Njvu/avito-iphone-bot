@@ -80,6 +80,6 @@ def test_market_page_explains_which_state_the_bot_compares_with():
     from pathlib import Path
     app = (Path(__file__).parent.parent / "webapp" / "app.js").read_text(encoding="utf-8")
     assert "Оценки «Хорошее» у Авито нет — хорошие объявления бот сравнивает с «Отличным». " in app
-    assert "Авито оценил только состояние «${e(states[0])}» — бот сравнивает с этой оценкой все объявления. " in app
-    assert "${states.some(state => state !== 'Удовлетворительное') ? ' «Удовлетворительное» только для справки" in app
-    assert "`«${e(item.ref.condition)}» ${number(item.ref.min)} – ${money(item.ref.max)}" in app
+    assert "t('Авито оценил только состояние «{0}» — бот сравнивает с этой оценкой все объявления.', e(t(states[0])))" in app
+    assert "states.some(state => state !== 'Удовлетворительное') ? t(' «Удовлетворительное» только для справки" in app
+    assert "`«${e(t(item.ref.condition))}» ${number(item.ref.min)} – ${money(item.ref.max)}" in app

@@ -2,9 +2,10 @@ import sqlite3
 import time
 from datetime import date, datetime, timedelta
 
+from bot import i18n
 from bot.db import EVAL_FALLBACK_HOURS, EVAL_HOURS
 from bot.evaluation import EVAL_CONDITIONS, NEIGHBORS, eval_price
-from bot.matching import Filters
+from bot.matching import Filters, city_name
 
 CHART_DAYS = 30
 WEEK = timedelta(days=7)
@@ -46,7 +47,7 @@ class Market:
             if condition in known:
                 low, high, updated, source = known[condition]
                 rows.append({"condition": condition, "min": low, "max": high, "avg": eval_price(low, high),
-                             "updated": min(updated[:10], days[source].get(condition) or updated[:10]), "city": source})
+                             "updated": min(updated[:10], days[source].get(condition) or updated[:10]), "city": city_name(source)})
         return rows
 
     def history(self, city: str, model: str, storage: int, since: datetime) -> list[dict]:
@@ -76,7 +77,7 @@ class Market:
         storages = self.storages(model, title, week)
         if storages and storage not in storages:
             storage = min(storages, key=lambda s: (abs(s - storage), s))
-        key = (model, storage, city)
+        key = (model, storage, city, i18n.current)
         stamp = tuple(self.db.execute("SELECT (SELECT MAX(updated_at) FROM avito_eval), "
                                       "(SELECT MAX(updated_at) FROM avito_eval_city)").fetchone())
         cached = self.cache.get(key)
@@ -89,9 +90,9 @@ class Market:
         for other, name in self.cities.items():
             if other != city:
                 rows = {r["condition"]: r for r in self.evaluation(name, model, storage, since)}
-                others.append({"city": other, "title": name, "ref": next((rows[c] for c in COMPARED if c in rows), None)})
+                others.append({"city": other, "title": city_name(name), "ref": next((rows[c] for c in COMPARED if c in rows), None)})
         history = self.history(title, model, storage, now - timedelta(days=CHART_DAYS))
-        result = {"model": model, "storage": storage, "storages": storages, "city": city, "city_title": title, "avito": avito,
+        result = {"model": model, "storage": storage, "storages": storages, "city": city, "city_title": city_name(title), "avito": avito,
                   "updated": max((r["updated"] for r in avito), default=None), "stale": stale, "conditions": list(EVAL_CONDITIONS),
                   "history": history, "trend": self.trend(history), "others": others}
         self.cache[key] = (time.monotonic(), stamp, result)

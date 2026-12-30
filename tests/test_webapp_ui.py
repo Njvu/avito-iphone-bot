@@ -26,14 +26,15 @@ def css_rule(css: str, selector: str) -> str:
 
 def test_cut_parts_are_gone_from_the_app():
     assert sorted(path.name for path in WEB.iterdir() if not path.name.startswith(".")) == [
-        "admin-ops.js", "admin-search.js", "app.css", "app.js", "index.html", "logo.webp", "space.jpg", "telegram-web-app.js"]
+        "admin-ops.js", "admin-search.js", "app.css", "app.js", "i18n.js", "index.html", "logo.webp", "space.jpg", "telegram-web-app.js"]
     app, page = read("app.js"), read("index.html")
     for word in ("подписк", "Подписк", "промокод", "оплат", "Склад", "поддержк", "Поддержк", "оферт", "/api/city", "/api/stock",
                  "/api/support", "/api/consent", "/api/forget-me", "/api/invoice", "/api/payment", "/api/admin/people",
                  "/api/admin/export", "location.replace('/info')"):
         assert word not in app, word
     assert re.findall(r'data-tab="(\w+)"', page) == ["finds", "searches", "market", "more", "admin"]
-    assert re.findall(r'<script src="([\w-]+\.js)">', page) == ["telegram-web-app.js", "admin-ops.js", "admin-search.js", "app.js"]
+    assert re.findall(r'<script src="([\w-]+\.js)">', page) == [
+        "telegram-web-app.js", "i18n.js", "admin-ops.js", "admin-search.js", "app.js"]
 
 
 def test_app_texts_use_neutral_marks():
@@ -45,7 +46,8 @@ def test_app_texts_use_neutral_marks():
 
 def test_same_action_same_words():
     app, search = read("app.js"), read("admin-search.js")
-    assert ">Разблокировать продавца</button>" in app and "P.actionButton('Разблокировать продавца', 'search-unblock'" in search
+    assert ">${t('Разблокировать продавца')}</button>" in app
+    assert "P.actionButton(t('Разблокировать продавца'), 'search-unblock'" in search
     assert "Через сколько удалять объявления в чате" in app and "объявления из чата" not in app
 
 
@@ -74,34 +76,35 @@ def test_switches_and_placeholder_only_inputs_have_labels():
 def test_one_plural_helper_for_counts():
     app = read("app.js")
     assert app.count("const plural = ") == 1
-    for usage in ("${plural(minutes, ['минуту', 'минуты', 'минут'])} назад", "${plural(hours, ['час', 'часа', 'часов'])} назад",
-                  "${plural(n, ['объявление', 'объявления', 'объявлений'])}"):
+    for usage in ("t('{0} {1} назад', minutes, plural(minutes, [t('минуту'), t('минуты'), t('минут')]))",
+                  "t('{0} {1} назад', hours, plural(hours, [t('час'), t('часа'), t('часов')]))",
+                  "plural(n, [t('объявление'), t('объявления'), t('объявлений')])"):
         assert usage in app, usage
 
 
 def test_market_fork_shows_the_average_and_honest_dates():
     app, css = read("app.js"), read("app.css")
-    assert "<small>ср. ${money(item.avg)}</small>" in app and '<i class="scale-mid" style="left:${pos(item.avg).toFixed(2)}%">' in app
+    assert "<small>${t('ср. {0}', money(item.avg))}</small>" in app and '<i class="scale-mid" style="left:${pos(item.avg).toFixed(2)}%">' in app
     mid = css_rule(css, ".scale-mid")
     assert "width: 2px" in mid and "#fff" in mid and not re.search(r"red|green|--(green|red|blue|purple)", mid)
     assert "средней цены рынка («ср.»)" in app
-    assert "обновлено ${e(date(market.updated))}" in app and "<em>от ${e(date(item.updated))}</em>" in app
-    assert "${market.stale ? 'Свежей оценки Авито за двое суток нет — показываем последнюю за неделю. ' : ''}" in app
+    assert "t('обновлено {0}', e(date(market.updated)))" in app and "<em>${t('от {0}', e(date(item.updated)))}</em>" in app
+    assert "market.stale ? t('Свежей оценки Авито за двое суток нет — показываем последнюю за неделю. ') : ''" in app
 
 
 def test_other_city_card_says_whose_price_it_shows():
     app = read("app.js")
-    assert "item.ref.city && item.ref.city !== item.title ? ` · как ${e(cityIn(item.ref.city))}` : ''" in app
-    assert "'Краснодар': 'в Краснодаре', 'Москва': 'в Москве'" in app
+    assert "item.ref.city && item.ref.city !== item.title ? ` ${t('· как {0}', e(cityIn(item.ref.city)))}` : ''" in app
+    assert "'Краснодар': t('в Краснодаре'), 'Москва': t('в Москве')" in app
     assert "ref: ref && { ...ref, city: other.title }" in app
 
 
 def test_market_chart_spaces_real_days_and_has_one_empty_state():
     app = read("app.js")
     assert "x = index =>" not in app and "const x = day =>" in app and "/ 864e5" in app
-    assert "Пока одна оценка — ${e(date(items[0].day).replace(/\\.$/, ''))}. Линия появится после следующего обновления" in app
-    assert "${money(trend.last)} · ${trend.change ?" in app and "за ${trend.days} дн." in app and "market.trend)" in app
-    assert "Авито ещё не оценил iPhone ${e(market.model)}. База цен обновляется каждую ночь" in app
+    assert "t('Пока одна оценка — {0}. Линия появится после следующего обновления', e(date(items[0].day).replace(/\\.$/, '')))" in app
+    assert "t('· {0} · {1} за {2} дн.', money(trend.last), trend.change ?" in app and "trend.days)" in app and "market.trend)" in app
+    assert "t('Авито ещё не оценил iPhone {0}. База цен обновляется каждую ночь', e(market.model))" in app
     assert "trend: { 'Отличное': { last: 51500, change: -500, days: 8 }" in app and "avg: 47750" in app
 
 
@@ -403,13 +406,13 @@ def test_search_summary_uses_the_chat_words():
     app = read("app.js")
     summary = app.split("function searchParts(f) {", 1)[1].split("\n  }", 1)[0]
     assert "`${number(f.price_min)} – ${money(f.price_max)}`" in summary
-    assert "`выгода от ${money(f.profit_rub)}`" in summary and "`выгода от ${f.profit_pct}%`" in summary
-    assert "`без: ${words.slice(0, 2).join(', ')}${words.length > 2 ? '…' : ''}`" in summary
+    assert "t('выгода от {0}', money(f.profit_rub))" in summary and "t('выгода от {0}%', f.profit_pct)" in summary
+    assert "t('без: {0}{1}', words.slice(0, 2).join(', '), words.length > 2 ? '…' : '')" in summary
     for word in ("АКБ от", "Face ID любой", "iCloud любой", "battery", "faceid_required", "icloud_required", "BATTERY_HINTS",
                  "syncBatteryUnknown"):
         assert word not in app, word
-    assert "'любая цена'" in summary
-    assert "`от ${money(f.price_min)}`" in summary and "`до ${money(f.price_max)}`" in summary
+    assert "t('любая цена')" in summary
+    assert "t('от {0}', money(f.price_min))" in summary and "t('до {0}', money(f.price_max))" in summary
     assert "function searchSummary(f) { return searchParts(f).join(' · '); }" in app
     assert "searchParts(f).forEach((part, index) => pills.push([capital(part), !index]));" in app
 
@@ -657,16 +660,16 @@ def test_bad_search_fields_are_refused_before_sending_in_the_browser(browser):
 
 def test_overview_points_to_captcha_and_login_in_the_app():
     app, ops = read("app.js"), read("admin-ops.js")
-    assert "/browser в чате" not in app and "actionButton('Войти в Авито', 'admin-go-ops'" in app
-    assert "actionButton('Решить капчу', 'admin-go-ops'" in app and "if (action === 'admin-go-ops') return openSection('ops');" in app
-    assert "badge: overview => overview.search && overview.search.captcha ? 'Ждёт капчу' : ''" in ops
+    assert "/browser в чате" not in app and "actionButton(t('Войти в Авито'), 'admin-go-ops'" in app
+    assert "actionButton(t('Решить капчу'), 'admin-go-ops'" in app and "if (action === 'admin-go-ops') return openSection('ops');" in app
+    assert "badge: overview => overview.search && overview.search.captcha ? t('Ждёт капчу') : ''" in ops
 
 
 def test_pause_card_names_the_browser_login():
     ops = read("admin-ops.js")
-    assert "`Поиск на паузе: вход в Авито через браузер до ${clock(d.browser_until)}.`" in ops
-    assert "d.browser_until ? 'вход в Авито' : d.paused ? 'на паузе' : 'работает'" in ops
-    assert "P.actionButton('Я вошёл — запустить поиск', 'ops-resume', 'data-done=\"1\"', 'button block')" in ops
+    assert "t('Поиск на паузе: вход в Авито через браузер до {0}.', clock(d.browser_until))" in ops
+    assert "d.browser_until ? t('вход в Авито') : d.paused ? t('на паузе') : t('работает')" in ops
+    assert "P.actionButton(t('Я вошёл — запустить поиск'), 'ops-resume', 'data-done=\"1\"', 'button block')" in ops
 
 
 def overview_of(owner=False, **search):
@@ -902,4 +905,66 @@ def test_telegram_login_hash_is_removed_from_the_address(browser):
     page = open_on_host(browser, "example.com", "v=app", "#tgWebAppData=user%3D1&tgWebAppPlatform=android")
     page.wait_for_timeout(300)
     assert page.evaluate("location.hash") == "" and page.evaluate("location.search") == "?v=app"
+    page.close()
+
+
+@pytest.mark.parametrize("owner", [True, False])
+def test_owner_switches_the_language_in_the_app(browser, owner):
+    calls = []
+    page, errors = open_app(browser, "", api=answering(answers_of(person(admin=True, owner=owner)), calls))
+    go(page, '[data-tab="more"]')
+    assert page.locator("[data-language]").count() == (2 if owner else 0)
+    if owner:
+        go(page, '[data-language="ru"]')
+        assert not [call for call in calls if call[1] == "admin/language"]
+        with page.expect_navigation():
+            page.click('[data-language="en"]')
+        assert [call[:3] for call in calls if call[1] == "admin/language"] == [("POST", "admin/language", {"language": "en"})]
+    assert not errors
+    page.close()
+
+
+def test_whole_app_in_english(browser):
+    from bot import i18n, webapp
+    before, i18n.current = i18n.current, "en"
+    try:
+        html = webapp.render_index("1")
+    finally:
+        i18n.current = before
+    chromium, base = browser
+    page = chromium.new_page(viewport={"width": 390, "height": 900})
+    page.set_default_timeout(5000)
+    page.add_init_script("try { sessionStorage.setItem('splash', '1'); } catch (_) {}")
+    page.route("**/index.html*", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(f"{base}?demo=1&role=owner")
+    page.wait_for_selector("#app > *")
+    seen = {}
+
+    def look(name):
+        page.wait_for_timeout(150)
+        seen[name] = page.evaluate("""() => { const box = document.body.cloneNode(true); box.querySelectorAll('script').forEach(x => x.remove());
+            const marks = [...box.querySelectorAll('[placeholder],[aria-label],[title]')].flatMap(x => ['placeholder', 'aria-label', 'title'].map(k => x.getAttribute(k) || ''));
+            return box.textContent + ' ' + marks.join(' '); }""")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), name
+    for tab in ("finds", "searches", "market", "more"):
+        page.click(f'[data-tab="{tab}"]')
+        look(tab)
+    page.click('[data-language="ru"]:not(.selected)', trial=True)
+    page.click('[data-tab="searches"]')
+    page.click('[data-action="new-search"]')
+    look("editor")
+    page.click("#back-button")
+    page.click('[data-tab="admin"]')
+    look("admin")
+    sections = page.evaluate("ParserAdminSections.map(section => section.key)")
+    for key in sections:
+        page.click(f'[data-admin-section="{key}"]')
+        page.wait_for_timeout(300)
+        look(key)
+        page.click("#back-button")
+    allowed = re.compile("Язык / Language|Русский|витрина, ремонт, копия")
+    left = {name: re.findall("[^<>\\n]{0,30}[а-яёА-ЯЁ]+[^<>\\n]{0,40}", allowed.sub("", text)) for name, text in seen.items()}
+    assert {name: found for name, found in left.items() if found} == {} and not errors
     page.close()

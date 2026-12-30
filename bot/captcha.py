@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from bot.i18n import tr
 
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -7,7 +8,10 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 log = logging.getLogger(__name__)
 
 NEW_IMAGE = "__new__"
-KB = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Другая картинка", callback_data="cap:new")]])
+
+
+def new_image_row() -> list[list[InlineKeyboardButton]]:
+    return [[InlineKeyboardButton(text=tr("🔄 Другая картинка"), callback_data="cap:new")]]
 
 
 def web_link(links: list[str] | None) -> str | None:
@@ -15,21 +19,21 @@ def web_link(links: list[str] | None) -> str | None:
 
 
 def markup(link: str | None, with_new: bool) -> InlineKeyboardMarkup | None:
-    rows = ([[InlineKeyboardButton(text="🧩 Решить капчу", url=link)]] if link else []) + (KB.inline_keyboard if with_new else [])
+    rows = ([[InlineKeyboardButton(text=tr("🧩 Решить капчу"), url=link)]] if link else []) + (new_image_row() if with_new else [])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def captcha_caption(kind: str | None, links: list[str] | None, owner: bool = True) -> str:
-    lines = ["🧩 Авито просит капчу, поиск ждёт."]
+    lines = [tr("🧩 Авито просит капчу, поиск ждёт.")]
     if web_link(links):
-        lines.append("Нажмите «🧩 Решить капчу» — откроется браузер бота, решайте прямо с телефона: "
-                     "нажимайте и тяните по картинке. Ссылка действует 15 минут.")
+        lines.append(tr("Нажмите «🧩 Решить капчу» — откроется браузер бота, решайте прямо с телефона: нажимайте и "
+                        "тяните по картинке. Ссылка действует 15 минут."))
     elif links:
-        lines.append("Откройте и решите в браузере бота:\n" + "\n".join(links))
+        lines.append(tr("Откройте и решите в браузере бота:\n") + "\n".join(links))
     elif not owner and kind != "text":
-        lines.append("Её решают в браузере бота — ссылку получили владельцы.")
+        lines.append(tr("Её решают в браузере бота — ссылку получили владельцы."))
     if kind == "text":
-        lines.append(("Или ответьте" if links else "Ответьте") + " на это сообщение символами с картинки (reply).")
+        lines.append((tr("Или ответьте") if links else tr("Ответьте")) + tr(" на это сообщение символами с картинки (reply)."))
     return "\n".join(lines)
 
 

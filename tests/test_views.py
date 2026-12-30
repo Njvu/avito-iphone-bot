@@ -107,9 +107,9 @@ def test_status_shows_each_city_and_the_account_state(tmp_path, monkeypatch):
 
 
 def test_bot_profile_names_both_cities():
-    assert ui.SHORT_DESCRIPTION == "Выгодные iPhone с Авито: Краснодар и Москва"
-    assert ui.DESCRIPTION.startswith("🔎 Слежу за Авито в Краснодаре и Москве и сразу присылаю")
-    assert len(ui.SHORT_DESCRIPTION) <= 120 and len(ui.DESCRIPTION) <= 512
+    assert ui.short_description() == "Выгодные iPhone с Авито: Краснодар и Москва"
+    assert ui.description().startswith("🔎 Слежу за Авито в Краснодаре и Москве и сразу присылаю")
+    assert len(ui.short_description()) <= 120 and len(ui.description()) <= 512
 
 
 def test_market_status_flags_an_old_base_and_an_incomplete_night_refresh(tmp_path, monkeypatch):

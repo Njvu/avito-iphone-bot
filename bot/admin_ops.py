@@ -15,6 +15,7 @@ from bot.adminapi import Rejected, owners, reply
 from bot.avito import search_url
 from bot.captcha import NEW_IMAGE
 from bot.config import REGIONS
+from bot.i18n import shown, tr
 from bot.monitor import BROWSER_PAUSE_KEY, Monitor
 
 log = logging.getLogger(__name__)
@@ -34,13 +35,13 @@ rotation_chats: set[int] = set()
 
 
 def reason(error: BaseException) -> str:
-    return (str(error) or type(error).__name__)[:200]
+    return (shown(error) or type(error).__name__)[:200]
 
 
 def data_url(image: bytes) -> str:
     mime = next((kind for head, kind in SIGNATURES if image.startswith(head)), None)
     if not mime:
-        raise Rejected("Браузер вернул не картинку")
+        raise Rejected(tr("Браузер вернул не картинку"))
     return f"data:{mime};base64,{base64.b64encode(image).decode()}"
 
 
@@ -49,7 +50,7 @@ def query_number(request: web.Request, name: str, default: int, high: int, title
     if not raw:
         return default
     if not NUMBER.fullmatch(raw) or not 1 <= int(raw) <= high:
-        raise Rejected(f"{title}: от 1 до {high}")
+        raise Rejected(tr("{0}: от 1 до {1}", title, high))
     return int(raw)
 
 
@@ -94,13 +95,13 @@ async def status(request: web.Request) -> web.Response:
 
 
 async def log_tail(request: web.Request) -> web.Response:
-    count = query_number(request, "lines", LOG_LINES, LOG_MAX, "Строк")
+    count = query_number(request, "lines", LOG_LINES, LOG_MAX, tr("Строк"))
     lines = await asyncio.to_thread(control.tail_lines, count)
     return reply({"count": count, "lines": [control.short(line) for line in lines]})
 
 
 async def errors(request: web.Request) -> web.Response:
-    minutes = query_number(request, "minutes", ERROR_MINUTES, ERROR_MAX, "Минут")
+    minutes = query_number(request, "minutes", ERROR_MINUTES, ERROR_MAX, tr("Минут"))
     lines, start, partial = await asyncio.to_thread(control.problems, minutes)
     kinds = Counter(re.sub(r"\d+", "#", control.short(line)[9:70]) for line in lines)
     return reply({"minutes": minutes, "count": len(lines),
@@ -111,12 +112,12 @@ async def errors(request: web.Request) -> web.Response:
 
 async def log_file(request: web.Request) -> web.Response:
     if not control.LOG.exists():
-        raise Rejected("Файла лога пока нет")
+        raise Rejected(tr("Файла лога пока нет"))
     uid = adminapi.uid_of(request)
     try:
         await adminapi.bot_of(request).send_document(uid, FSInputFile(control.LOG, filename="bot.log"))
     except TelegramAPIError as e:
-        raise Rejected(f"Не удалось отправить файл: {reason(e)}") from e
+        raise Rejected(tr("Не удалось отправить файл: {0}", reason(e))) from e
     log.info("Админ %s в приложении: файл лога в чат", uid)
     return reply()
 
@@ -130,10 +131,10 @@ async def rotation_text(wanted: asyncio.Future) -> str:
     try:
         rotated = await asyncio.wait_for(asyncio.shield(wanted), ROTATE_WAIT_SEC)
     except TimeoutError:
-        return "⏳ Смена IP ещё не выполнена — бот занят (блок/пауза). Статус: /status"
+        return tr("⏳ Смена IP ещё не выполнена — бот занят (блок/пауза). Статус: /status")
     except Exception as e:
-        return f"⚠️ Сменить IP не удалось: {reason(e)}"
-    return "✅ IP сменён." if rotated else "⚠️ Сменить IP не удалось (или прокси без смены по ссылке)."
+        return tr("⚠️ Сменить IP не удалось: {0}", reason(e))
+    return tr("✅ IP сменён.") if rotated else tr("⚠️ Сменить IP не удалось (или прокси без смены по ссылке).")
 
 
 async def report_rotation(bot, wanted: asyncio.Future) -> None:
@@ -161,14 +162,14 @@ async def rotate(request: web.Request) -> web.Response:
 
 async def restart(request: web.Request) -> web.Response:
     control.schedule_restart(adminapi.uid_of(request))
-    return reply({"message": RESTART_TEXT})
+    return reply({"message": tr(RESTART_TEXT)})
 
 
 async def browser(request: web.Request) -> web.Response:
     uid, store, monitor = adminapi.uid_of(request), control.ctx.store, control.ctx.monitor
     remote = monitor.remote
     if not remote:
-        raise Rejected("Страница браузера выключена: REMOTE_ENABLED=false или занят REMOTE_PORT.")
+        raise Rejected(tr("Страница браузера выключена: REMOTE_ENABLED=false или занят REMOTE_PORT."))
     store.set_state("paused", "1")
     try:
         await asyncio.wait_for(monitor.avito.show(search_url(next(iter(REGIONS)))), SHOW_WAIT_SEC)
@@ -184,15 +185,15 @@ async def captcha_kind(monitor: Monitor) -> str | None:
     try:
         return await asyncio.wait_for(monitor.avito.captcha_kind(), CAPTCHA_WAIT_SEC)
     except Exception as e:
-        raise Rejected(f"Браузер бота не ответил: {reason(e)}") from e
+        raise Rejected(tr("Браузер бота не ответил: {0}", reason(e))) from e
 
 
 async def text_captcha() -> Monitor:
     monitor = control.ctx.monitor
     if not monitor.status.get("captcha_wait"):
-        raise Rejected("Капчу сейчас не ждём — её уже решили или время вышло")
+        raise Rejected(tr("Капчу сейчас не ждём — её уже решили или время вышло"))
     if await captcha_kind(monitor) != "text":
-        raise Rejected("Эту капчу решают в браузере бота — нажмите «Решить капчу»")
+        raise Rejected(tr("Эту капчу решают в браузере бота — нажмите «Решить капчу»"))
     return monitor
 
 
@@ -205,7 +206,7 @@ async def captcha(request: web.Request) -> web.Response:
     try:
         shot = await asyncio.wait_for(shoot(), CAPTCHA_WAIT_SEC)
     except Exception as e:
-        raise Rejected(f"Не удалось показать капчу: {reason(e)}") from e
+        raise Rejected(tr("Не удалось показать капчу: {0}", reason(e))) from e
     remote = getattr(monitor, "remote", None)
     links = [u for u in (remote.links() if remote else []) if u.startswith("https://")]
     return reply({"waiting": True, "kind": kind, "image": data_url(shot), "links": links})
@@ -214,24 +215,24 @@ async def captcha(request: web.Request) -> web.Response:
 async def captcha_answer(request: web.Request) -> web.Response:
     text = (await adminapi.body(request)).get("text")
     if not isinstance(text, str) or not CAPTCHA_TEXT.fullmatch(text.strip()):
-        raise Rejected("Введите символы с картинки: буквы и цифры")
+        raise Rejected(tr("Введите символы с картинки: буквы и цифры"))
     monitor = await text_captcha()
     monitor.captcha.answer(text.strip())
     log.info("Админ %s в приложении: ответ на капчу", adminapi.uid_of(request))
-    return reply({"message": "⏳ Ввожу символы на Авито… Итог придёт в чат."})
+    return reply({"message": tr("⏳ Ввожу символы на Авито… Итог придёт в чат.")})
 
 
 async def captcha_new(request: web.Request) -> web.Response:
     monitor = await text_captcha()
     monitor.captcha.answer(NEW_IMAGE)
-    return reply({"message": "Запрашиваю другую картинку…"})
+    return reply({"message": tr("Запрашиваю другую картинку…")})
 
 
 async def live_off(request: web.Request) -> web.Response:
     uid = adminapi.uid_of(request)
     control.ctx.store.set_state(control.LIVE_KEY, "")
     log.info("Админ %s в приложении: живой статус выключен", uid)
-    return reply({**snapshot(uid), "message": "⏹ Живой статус больше не обновляется."})
+    return reply({**snapshot(uid), "message": tr("⏹ Живой статус больше не обновляется.")})
 
 
 async def live_here(request: web.Request) -> web.Response:
@@ -240,13 +241,13 @@ async def live_here(request: web.Request) -> web.Response:
         sent = await bot.send_message(uid, control.live_text(control.live_interval(uid)), parse_mode=control.HTML,
                                       disable_web_page_preview=True)
     except TelegramAPIError as e:
-        raise Rejected(f"Не удалось написать вам в личку: {reason(e)}") from e
+        raise Rejected(tr("Не удалось написать вам в личку: {0}", reason(e))) from e
     control.ctx.store.set_state(control.LIVE_KEY, f"{uid}:{sent.message_id}:")
-    message = "📌 Живой статус теперь у вас в личке с ботом."
+    message = tr("📌 Живой статус теперь у вас в личке с ботом.")
     try:
         await bot.pin_chat_message(uid, sent.message_id, disable_notification=True)
     except TelegramAPIError as e:
-        message += f" Закрепить не удалось ({reason(e)[:120]}) — закрепите вручную."
+        message += tr(" Закрепить не удалось ({0}) — закрепите вручную.", reason(e)[:120])
     log.info("Админ %s в приложении: живой статус в личке", uid)
     return reply({**snapshot(uid), "message": message})
 

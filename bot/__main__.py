@@ -17,9 +17,10 @@ from aiogram.types import (BotCommand, BotCommandScopeAllGroupChats, BotCommandS
                            BotCommandScopeChat, CallbackQuery, ChatMemberUpdated, InaccessibleMessage, InlineKeyboardButton,
                            InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 
-from bot import adminapi, adminpanel, autodelete, control, userbot
+from bot import adminapi, adminpanel, autodelete, control, i18n, userbot
 from bot.avito import Avito
 from bot.captcha import NEW_IMAGE
+from bot.i18n import shown, tr
 from bot.remote import RemoteControl
 from bot.config import ROOT, settings
 from bot.db import Store
@@ -35,7 +36,7 @@ from bot.feed import UserFeed
 from bot.users import Users
 from bot.cleaner import Cleaner
 from bot.market import Market
-from bot.matching import CITIES, all_cities_in, joined
+from bot.matching import CITIES, all_cities, all_cities_in, city_name
 from bot.webapp import WebApp
 from bot.watchdog import SHUTDOWN_HARD_SEC, Watchdog, exit_after, health, stop_within
 
@@ -48,17 +49,25 @@ HTML = "HTML"
 SHUTDOWN_DRAIN_SEC = 30
 STORAGES = (64, 128, 256, 512, 1024, 2048)
 MAX_REPAIR = 10_000_000
-SHORT_DESCRIPTION = "Выгодные iPhone с Авито: " + joined(CITIES.values())
-DESCRIPTION = (f"🔎 Слежу за Авито {all_cities_in()} и сразу присылаю в личку выгодные iPhone X–18 "
-               "по вашим фильтрам: модель, цена, выгода, память, состояние. Нажмите «Старт».")
+
+
+def short_description() -> str:
+    return tr("Выгодные iPhone с Авито: {0}", all_cities())
+
+
+def description() -> str:
+    return tr("🔎 Слежу за Авито {0} и сразу присылаю в личку выгодные iPhone X–18 "
+              "по вашим фильтрам: модель, цена, выгода, память, состояние. Нажмите «Старт».", all_cities_in())
+
+
 
 B_STATUS, B_MODELS, B_MARKET, B_REPAIR = "📊 Статус", "📱 Модели", "💰 Рынок", "🔧 Ремонт"
 B_PRICES = "🔄 Цены Авито"
 B_PAUSE, B_RESUME, B_HELP, B_STATS = "⏸ Пауза", "▶️ Запуск", "❓ Помощь", "📈 Аналитика"
 
 
-HELP = f"""<b>🔎 iPhone Finder</b>
-Ищет б/у iPhone X–18 на Авито ({joined(CITIES.values())}, частники) и присылает находки в личку.
+HELP = """<b>🔎 iPhone Finder</b>
+Ищет б/у iPhone X–18 на Авито ({0}, частники) и присылает находки в личку.
 Города, модели, цены и остальные настройки меняются в приложении.
 
 <b>Команды</b>:
@@ -68,7 +77,12 @@ HELP = f"""<b>🔎 iPhone Finder</b>
 /prices — обновить базу цен калькулятора Авито сейчас (около 25 минут, поиск не останавливается)
 /repair 13 Pro 9000 4000 — ремонт: экран, крышка
 /add 13 Pro, /remove 13 Pro, /add all, /remove all — какие модели искать для групп
-/debug — остальное: логи, ошибки, смена IP, вход в Авито, проверка объявления, доступ для других"""
+/debug — остальное: логи, ошибки, смена IP, вход в Авито, проверка объявления, доступ для других
+/lang en, /lang ru — язык бота и приложения"""
+
+
+def help_text() -> str:
+    return tr(HELP, all_cities())
 
 
 def private(m: Message) -> bool:
@@ -100,7 +114,7 @@ def parse_storage(tok: str) -> int | None:
 
 
 def fmt_storage(gb: int) -> str:
-    return f"{gb // 1024} ТБ" if gb >= 1024 else f"{gb} ГБ"
+    return tr("{0} ТБ", gb // 1024) if gb >= 1024 else tr("{0} ГБ", gb)
 
 
 def models_kb() -> InlineKeyboardMarkup:
@@ -113,13 +127,13 @@ def models_kb() -> InlineKeyboardMarkup:
             row = []
     if row:
         rows.append(row)
-    rows.append([InlineKeyboardButton(text="✅ Все", callback_data="tg:*all"),
-                 InlineKeyboardButton(text="▫️ Ни одной", callback_data="tg:*none")])
+    rows.append([InlineKeyboardButton(text=tr("✅ Все"), callback_data="tg:*all"),
+                 InlineKeyboardButton(text=tr("▫️ Ни одной"), callback_data="tg:*none")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def models_text() -> str:
-    return f"<b>📱 Отслеживаемые модели</b> ({len(store.tracked())} из {len(ALL_MODELS)})\nНажмите на модель, чтобы включить или выключить."
+    return tr("<b>📱 Отслеживаемые модели</b> ({0} из {1})\nНажмите на модель, чтобы включить или выключить.", len(store.tracked()), len(ALL_MODELS))
 
 
 def thousands(n: int) -> str:
@@ -139,11 +153,11 @@ def eval_lines(model: str, storage: int | None = None, full: bool = False) -> li
     for s, conds in by_storage.items():
         if full:
             lines.append(f"<b>{fmt_storage(s)}</b>")
-            lines += [f"  {c}: <b>{price_range(*conds[c])}</b> (ср. {money(eval_price(*conds[c], 'avg'))})"
+            lines += [tr("  {0}: <b>{1}</b> (ср. {2})", tr(c), price_range(*conds[c]), money(eval_price(*conds[c], 'avg')))
                       for c in EVAL_CONDITIONS if c in conds]
         else:
             lines.append(f"• {fmt_storage(s)}: " + " · ".join(
-                f"{SHORT[c]} {thousands(conds[c][0])}–{thousands(conds[c][1])}" for c in EVAL_CONDITIONS if c in conds))
+                f"{tr(SHORT[c])} {thousands(conds[c][0])}–{thousands(conds[c][1])}" for c in EVAL_CONDITIONS if c in conds))
     return lines
 
 
@@ -151,9 +165,9 @@ def market_text(model: str, storage: int | None = None) -> str:
     lines = eval_lines(model, storage, full=True)
     title = f"<b>💰 iPhone {html.escape(model)}</b>"
     if not lines:
-        return f"{title}\nКалькулятор Авито ещё не оценил эту модель — оценки обновляются раз в сутки."
-    return "\n".join([f"{title} — калькулятор Авито, {html.escape(settings.avito_eval_city)}",
-                      f"Вилка цен и средняя. Публикуем, если цена ≤ максимум − {money(settings.min_profit)}; ниже минимума — 🔥.", "", *lines])
+        return tr("{0}\nКалькулятор Авито ещё не оценил эту модель — оценки обновляются раз в сутки.", title)
+    return "\n".join([tr("{0} — калькулятор Авито, {1}", title, html.escape(city_name(settings.avito_eval_city))),
+                      tr("Вилка цен и средняя. Публикуем, если цена ≤ максимум − {0}; ниже минимума — 🔥.", money(settings.min_profit)), "", *lines])
 
 
 def market_kb() -> InlineKeyboardMarkup:
@@ -164,11 +178,11 @@ def market_kb() -> InlineKeyboardMarkup:
 
 
 def repair_text() -> str:
-    lines = ["<b>🔧 Стоимость ремонта</b> (экран / крышка)"]
+    lines = [tr("<b>🔧 Стоимость ремонта</b> (экран / крышка)")]
     for model in store.tracked():
         r = store.get_repair(model)
-        lines.append(f"• {model}: " + (f"{money(r[0])} / {money(r[1])}" if r else "не задано"))
-    lines.append("\nЗадать: <code>/repair 13 Pro 9000 4000</code>")
+        lines.append(f"• {model}: " + (f"{money(r[0])} / {money(r[1])}" if r else tr("не задано")))
+    lines.append(tr("\nЗадать: <code>/repair 13 Pro 9000 4000</code>"))
     return "\n".join(lines)
 
 
@@ -179,16 +193,16 @@ def eval_updated_text() -> str:
 
 def market_status() -> str:
     now = datetime.now()
-    text = f"калькулятор Авито, вилок {store.evals_count()} (отл · хор), обновлено {eval_updated_text()}"
+    text = tr("калькулятор Авито, вилок {0} (отл · хор), обновлено {1}", store.evals_count(), eval_updated_text())
     if monitor.evals_stale(now):
-        text += " · ⚠️ база старше суток"
+        text += tr(" · ⚠️ база старше суток")
     if store.get_state(EVAL_ALARM_KEY) == now.date().isoformat():
-        text += "\n⚠️ Ночное обновление цен прошло не до конца"
+        text += tr("\n⚠️ Ночное обновление цен прошло не до конца")
     since = monitor.evaluation.refresh_since
     if monitor.refreshing and since:
-        text += f"\n⏳ Идёт обновление цен с {since:%H:%M}: обновлено {store.evals_since(since)} из ~{store.evals_count()}"
+        text += tr("\n⏳ Идёт обновление цен с {0:%H:%M}: обновлено {1} из ~{2}", since, store.evals_since(since), store.evals_count())
     elif monitor.refreshing or monitor.eval_task and not monitor.eval_task.done():
-        text += "\n⏳ Идёт обновление цен"
+        text += tr("\n⏳ Идёт обновление цен")
     return text
 
 
@@ -196,35 +210,35 @@ def ago(d: datetime | None) -> str:
     if not d:
         return "—"
     sec = int((datetime.now() - d).total_seconds())
-    return f"{d:%d.%m %H:%M:%S} ({sec} с назад)" if sec < 120 else f"{d:%d.%m %H:%M:%S} ({sec // 60} мин назад)"
+    return tr("{0:%d.%m %H:%M:%S} ({1} с назад)", d, sec) if sec < 120 else tr("{0:%d.%m %H:%M:%S} ({1} мин назад)", d, sec // 60)
 
 
 def short_ago(d: datetime | None, now: datetime) -> str:
     if not d:
-        return "ещё не было"
+        return tr("ещё не было")
     sec = max(0, int((now - d).total_seconds()))
     if sec < 120:
-        return f"{sec} с назад"
-    return f"{sec // 60} мин назад" if sec < 7200 else f"{sec // 3600} ч назад"
+        return tr("{0} с назад", sec)
+    return tr("{0} мин назад", sec // 60) if sec < 7200 else tr("{0} ч назад", sec // 3600)
 
 
 def cities_line() -> str:
     now, seen, scanned = datetime.now(), monitor.status.get("cities") or {}, monitor.scan_cities()
-    return "🏙 " + " · ".join(f"{name}: {short_ago(seen.get(region), now) if region in scanned else 'нет поисков'}"
+    return "🏙 " + " · ".join(f"{city_name(name)}: {short_ago(seen.get(region), now) if region in scanned else tr("нет поисков")}"
                              for region, name in CITIES.items())
 
 
 def lanes_lines() -> list[str]:
     now = datetime.now()
-    return [f"🛣 Линия {v['n']}: {html.escape(v['proxy'])} · {', '.join(v['cities']) or 'без городов'} · "
-            + (f"проверка {short_ago(v['checked'], now)}" if v["checked"] else "проверок ещё не было") + f" · {v['state']}"
+    return [tr("🛣 Линия {0}: {1} · {2} · ", v['n'], html.escape(shown(v['proxy'])), ', '.join(map(city_name, v['cities'])) or tr("без городов"))
+            + (tr("проверка {0}", short_ago(v['checked'], now)) if v["checked"] else tr("проверок ещё не было")) + f" · {v['state']}"
             for v in monitor.lanes_view()]
 
 
 def connection_lines() -> list[str]:
     if len(monitor.lanes) < 2:
-        return [f"🌐 Соединение: {html.escape(mask(monitor.avito.proxy))}"]
-    return [f"🌐 Соединение: {len(monitor.lanes)} линии параллельно", *lanes_lines()]
+        return [tr("🌐 Соединение: {0}", html.escape(shown(mask(monitor.avito.proxy))))]
+    return [tr("🌐 Соединение: {0} линии параллельно", len(monitor.lanes)), *lanes_lines()]
 
 
 def health_now() -> tuple[str, str]:
@@ -240,9 +254,9 @@ ACCOUNT = {True: "вход есть", False: "без входа", None: "не о
 def account_line() -> str:
     s = monitor.status
     if len(monitor.lanes) < 2:
-        return f"👤 Аккаунт Авито: {ACCOUNT.get(s['account'], 'не определён') if 'account' in s else 'ещё не проверен'}"
-    return "👤 Аккаунт Авито: " + " · ".join(
-        f"линия {lane.n} — {ACCOUNT.get(lane.account, 'не определён') if lane.account_checked else 'ещё не проверен'}"
+        return tr("👤 Аккаунт Авито: {0}", tr(ACCOUNT.get(s['account'], ACCOUNT[None])) if 'account' in s else tr("ещё не проверен"))
+    return tr("👤 Аккаунт Авито: ") + " · ".join(
+        tr("линия {0} — {1}", lane.n, tr(ACCOUNT.get(lane.account, ACCOUNT[None])) if lane.account_checked else tr("ещё не проверен"))
         for lane in monitor.lanes)
 
 
@@ -250,43 +264,44 @@ def status_text(private: bool = True) -> str:
     s = monitor.status
     t = lambda d: d.strftime("%d.%m %H:%M") if d else "—"
     lines = [
-        "<b>📊 Статус</b>",
+        tr("<b>📊 Статус</b>"),
         health_now()[1],
-        f"🕒 Последняя проверка: {ago(s['last_check'])}",
+        tr("🕒 Последняя проверка: {0}", ago(s['last_check'])),
         cities_line(),
-        f"⏱ Ритм: {monitor.rhythm()}",
-        f"⛔ Блокировок: {s['blocks']} (последняя: {t(s['last_block'])})",
-        *([f"⚠️ Ошибка: {html.escape(s['last_error'] or 'нет')}"] if private else []),
-        f"🎯 Постов: за час {store.sent_count(1)}, за сутки {store.sent_count(24)}",
+        tr("⏱ Ритм: {0}", monitor.rhythm()),
+        tr("⛔ Блокировок: {0} (последняя: {1})", s['blocks'], t(s['last_block'])),
+        *([tr("⚠️ Ошибка: {0}", html.escape(shown(s['last_error']) if s['last_error'] else tr("нет")))] if private else []),
+        tr("🎯 Постов: за час {0}, за сутки {1}", store.sent_count(1), store.sent_count(24)),
         *([userbot.users_line()] if private and userbot.users else []),
         *(connection_lines() if private else []),
-        f"💰 Рынок: {market_status()}",
+        tr("💰 Рынок: {0}", market_status()),
         account_line(),
-        f"📱 Моделей: {len(store.tracked())} · 🤖 ИИ: {settings.ai_provider} (сбоев: {s['ai_fail']})",
+        tr("📱 Моделей: {0} · 🤖 ИИ: {1} (сбоев: {2})", len(store.tracked()), settings.ai_provider, s['ai_fail']),
     ]
     return "\n".join(lines)
 
 
-STATUS_KB = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Обновить", callback_data="st")]])
+def status_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔄 Обновить"), callback_data="st")]])
 
 
 @router.message(F.text, lambda m: monitor.captcha.is_reply(m))
 async def captcha_answer(m: Message):
     monitor.captcha.answer(m.text)
-    await m.answer("⏳ Ввожу символы на Авито…")
+    await m.answer(tr("⏳ Ввожу символы на Авито…"))
 
 
 @router.callback_query(F.data == "cap:new")
 async def cb_captcha_new(c: CallbackQuery):
     monitor.captcha.answer(NEW_IMAGE)
-    await c.answer("Запрашиваю другую картинку…")
+    await c.answer(tr("Запрашиваю другую картинку…"))
 
 
 @router.message(Command("start", "menu"))
 async def cmd_start(m: Message):
     uid = m.from_user.id
     if not private(m):
-        return await reply(m, HELP)
+        return await reply(m, help_text())
     userbot.users.touch(uid, m.from_user.full_name, m.from_user.username or "")
     await userbot.clear_service(m, uid)
     await userbot.send_cover(m.bot, uid, "welcome", userbot.welcome_text(), userbot.app_markup())
@@ -295,7 +310,7 @@ async def cmd_start(m: Message):
 @router.message(Command("help"))
 @router.message(F.text == B_HELP)
 async def cmd_help(m: Message):
-    await reply(m, HELP)
+    await reply(m, help_text())
 
 
 def channels() -> list[int]:
@@ -304,20 +319,20 @@ def channels() -> list[int]:
 
 @router.message(Command("id"))
 async def cmd_id(m: Message):
-    await reply(m, f"ID этого чата: <code>{m.chat.id}</code>")
+    await reply(m, tr("ID этого чата: <code>{0}</code>", m.chat.id))
 
 
 @router.message(Command("block", "unblock"))
 async def cmd_block(m: Message, command: CommandObject):
     profiles = seller_profiles((command.args or "").strip())
     if not profiles:
-        return await reply(m, "Пришлите ссылку на профиль продавца: <code>/block https://www.avito.ru/brands/…</code>")
+        return await reply(m, tr("Пришлите ссылку на профиль продавца: <code>/block https://www.avito.ru/brands/…</code>"))
     if command.command == "block":
         for p in profiles:
             store.add_shop(p, "заблокирован админом")
-        return await reply(m, f"⛔ Продавец заблокирован, его объявления больше не публикуются ({len(profiles)} ID).")
+        return await reply(m, tr("⛔ Продавец заблокирован, его объявления больше не публикуются ({0} ID).", len(profiles)))
     removed = sum(store.remove_shop(p) for p in profiles)
-    await reply(m, "✅ Продавец разблокирован." if removed else "Этого продавца нет в чёрном списке.")
+    await reply(m, tr("✅ Продавец разблокирован.") if removed else tr("Этого продавца нет в чёрном списке."))
 
 
 @router.my_chat_member()
@@ -359,7 +374,7 @@ async def cb_toggle(c: CallbackQuery):
     if c.message and not isinstance(c.message, InaccessibleMessage):
         with suppress(TelegramBadRequest):
             await c.message.edit_text(models_text(), parse_mode=HTML, reply_markup=models_kb())
-    await c.answer("Сохранено")
+    await c.answer(tr("Сохранено"))
 
 
 @router.message(Command("add", "remove"))
@@ -368,17 +383,17 @@ async def cmd_add_remove(m: Message, command: CommandObject):
     if (command.args or "").strip().lower() == "all":
         for x in ALL_MODELS:
             store.add_tracked(x) if add else store.remove_tracked(x)
-        return await reply(m, "✅ Все модели " + ("добавлены" if add else "убраны"))
+        return await reply(m, tr("✅ Все модели ") + (tr("добавлены") if add else tr("убраны")))
     model, _ = split_model(command.args)
     if not model:
-        return await reply(m, "Не понял модель. Доступны: " + ", ".join(ALL_MODELS))
+        return await reply(m, tr("Не понял модель. Доступны: ") + ", ".join(ALL_MODELS))
     store.add_tracked(model) if add else store.remove_tracked(model)
-    await reply(m, f"✅ iPhone {model} " + ("добавлен" if add else "убран"))
+    await reply(m, f"✅ iPhone {model} " + (tr("добавлен") if add else tr("убран")))
 
 
 @router.message(F.text == B_MARKET)
 async def btn_market(m: Message):
-    await reply(m, "<b>💰 Рынок</b>\nВыберите модель:", market_kb())
+    await reply(m, tr("<b>💰 Рынок</b>\nВыберите модель:"), market_kb())
 
 
 @router.callback_query(F.data.startswith("mk:"))
@@ -393,10 +408,10 @@ async def cb_market(c: CallbackQuery):
 async def cmd_market(m: Message, command: CommandObject):
     model, rest = split_model(command.args)
     if not model:
-        return await reply(m, "Формат: <code>/market 13 Pro</code> или <code>/market 13 Pro 256</code>")
+        return await reply(m, tr("Формат: <code>/market 13 Pro</code> или <code>/market 13 Pro 256</code>"))
     storage = parse_storage(rest[0]) if rest else None
     if rest and storage is None:
-        return await reply(m, "Память: 64, 128, 256, 512, 1тб, 2тб")
+        return await reply(m, tr("Память: 64, 128, 256, 512, 1тб, 2тб"))
     await reply(m, market_text(model, storage))
 
 
@@ -405,10 +420,9 @@ async def cmd_market(m: Message, command: CommandObject):
 async def btn_stats(m: Message):
     updated = store.evals_updated()
     if not updated:
-        return await reply(m, "📈 Калькулятор Авито ещё не заполнен — оценки появятся в течение часа.")
-    lines = [f"<b>📈 Рынок Авито</b> (калькулятор, {html.escape(settings.avito_eval_city)}, "
-             f"обновлено {datetime.fromisoformat(updated):%d.%m %H:%M})",
-             "вилка цен по состоянию, тыс. ₽: отл · хор", ""]
+        return await reply(m, tr("📈 Калькулятор Авито ещё не заполнен — оценки появятся в течение часа."))
+    lines = [tr("<b>📈 Рынок Авито</b> (калькулятор, {0}, обновлено {1:%d.%m %H:%M})", html.escape(city_name(settings.avito_eval_city)), datetime.fromisoformat(updated)),
+             tr("вилка цен по состоянию, тыс. ₽: отл · хор"), ""]
     for model in store.tracked():
         rows = eval_lines(model)
         if rows:
@@ -429,12 +443,12 @@ async def cmd_repair(m: Message, command: CommandObject):
     if not model:
         return await reply(m, repair_text())
     if None in nums[:2]:
-        return await reply(m, f"Цена ремонта — до {money(MAX_REPAIR)}. Пример: <code>/repair 13 Pro 9000 4000</code>")
+        return await reply(m, tr("Цена ремонта — до {0}. Пример: <code>/repair 13 Pro 9000 4000</code>", money(MAX_REPAIR)))
     if len(nums) < 2:
         r = store.get_repair(model)
-        return await reply(m, f"🔧 iPhone {model}: " + (f"экран {money(r[0])}, крышка {money(r[1])}" if r else "не задан"))
+        return await reply(m, f"🔧 iPhone {model}: " + (tr("экран {0}, крышка {1}", money(r[0]), money(r[1])) if r else tr("не задан")))
     store.set_repair(model, nums[0], nums[1])
-    await reply(m, f"✅ Ремонт iPhone {model}: экран <b>{money(nums[0])}</b>, крышка <b>{money(nums[1])}</b>")
+    await reply(m, tr("✅ Ремонт iPhone {0}: экран <b>{1}</b>, крышка <b>{2}</b>", model, money(nums[0]), money(nums[1])))
 
 
 BACKGROUND: set[asyncio.Task] = set()
@@ -447,7 +461,7 @@ def lines_title(lines: tuple[int, ...]) -> str:
 
 
 def coverage_text(models: list[str]) -> str:
-    return "\n".join(f"• {model}: {count} вилок" if (count := len(store.evals_for(model))) else f"• {model}: Авито не даёт оценку"
+    return "\n".join(tr("• {0}: {1} вилок", model, count) if (count := len(store.evals_for(model))) else tr("• {0}: Авито не даёт оценку", model)
                      for model in models)
 
 
@@ -463,14 +477,14 @@ async def run_price_refresh(bot: Bot, chat_id: int, lines: tuple[int, ...] = ())
                 break
             count = await monitor.refresh_prices(models=models)
         mins = max(1, round((datetime.now() - started).total_seconds() / 60))
-        done = f"запросов {count}, " if count is not None else ""
-        scope = f" для линеек {lines_title(lines)}" if lines else ""
-        text = f"✅ База цен{scope} обновлена за {mins} мин: {done}цен в базе {store.evals_count()}."
+        done = tr("запросов {0}, ", count) if count is not None else ""
+        scope = tr(" для линеек {0}", lines_title(lines)) if lines else ""
+        text = tr("✅ База цен{0} обновлена за {1} мин: {2}цен в базе {3}.", scope, mins, done, store.evals_count())
         await autodelete.send(bot, chat_id, f"{text}\n{coverage_text(models)}" if models else text)
     except Exception as e:
         logging.warning("Обновление базы цен для %s: %s", chat_id, e)
         with suppress(Exception):
-            await autodelete.send(bot, chat_id, f"⚠️ Обновление базы цен прервалось: {e}")
+            await autodelete.send(bot, chat_id, tr("⚠️ Обновление базы цен прервалось: {0}", shown(e)))
     finally:
         PRICE_CHATS.discard((chat_id, lines))
 
@@ -498,19 +512,21 @@ def parse_lines(args: str | None) -> tuple[int, ...] | None:
 async def cmd_prices(m: Message, command: CommandObject | None = None):
     lines = parse_lines(command.args if command else None)
     if lines is None:
-        return await reply(m, f"Формат: /prices — все модели, или /prices 10 18 — только эти линейки "
-                              f"(10 — X, XR, XS, XS Max; есть {lines_title(tuple(LINES))}).")
+        return await reply(m, tr("Формат: /prices — все модели, или /prices 10 18 — только эти линейки (10 — X, XR, XS, XS Max; "
+                                 "есть {0}).",
+                                 lines_title(tuple(LINES))))
     busy = start_price_refresh(m.bot, m.chat.id, lines)
     if busy is None:
-        return await reply(m, PRICES_PENDING)
+        return await reply(m, tr(PRICES_PENDING))
     if lines:
-        note = " Сейчас идёт другое обновление — выбранные начну сразу после него." if busy else ""
-        return await reply(m, f"🔄 Обновляю базу цен для линеек {lines_title(lines)}: {', '.join(line_models(lines))} — "
-                              f"все города, вся память, «отличное» и «хорошее». Это несколько минут.{note} Пришлю итог.")
+        note = tr(" Сейчас идёт другое обновление — выбранные начну сразу после него.") if busy else ""
+        return await reply(m, tr("🔄 Обновляю базу цен для линеек {0}: {1} — все города, вся память, «отличное» и «хорошее». Это "
+                                 "несколько минут.{2} Пришлю итог.",
+                                 lines_title(lines), ', '.join(line_models(lines)), note))
     if busy:
-        return await reply(m, "⏳ База цен уже обновляется, дождитесь сообщения о завершении.")
-    await reply(m, "🔄 Обновляю базу цен по калькулятору Авито: все модели, память и состояния.\n"
-                   "Это около 25 минут, мониторинг идёт параллельно. Пришлю сообщение, когда закончу.")
+        return await reply(m, tr("⏳ База цен уже обновляется, дождитесь сообщения о завершении."))
+    await reply(m, tr("🔄 Обновляю базу цен по калькулятору Авито: все модели, память и состояния.\nЭто около 25 минут, "
+                      "мониторинг идёт параллельно. Пришлю сообщение, когда закончу."))
 
 
 @router.message(Command("pause", "resume"))
@@ -518,22 +534,22 @@ async def cmd_prices(m: Message, command: CommandObject | None = None):
 async def cmd_pause(m: Message):
     pause = m.text == B_PAUSE or (m.text or "").startswith("/pause")
     adminapi.set_paused(pause, m.from_user.id)
-    await reply(m, "⏸ Поиск на паузе" if pause else "▶️ Поиск запущен")
+    await reply(m, tr("⏸ Поиск на паузе") if pause else tr("▶️ Поиск запущен"))
 
 
 @router.message(Command("status"))
 @router.message(F.text == B_STATUS)
 async def cmd_status(m: Message):
-    await reply(m, status_text(private(m)), STATUS_KB)
+    await reply(m, status_text(private(m)), status_kb())
 
 
 @router.callback_query(F.data == "st")
 async def cb_status(c: CallbackQuery):
     try:
-        await c.message.edit_text(status_text(c.message.chat.type == "private"), parse_mode=HTML, reply_markup=STATUS_KB)
+        await c.message.edit_text(status_text(c.message.chat.type == "private"), parse_mode=HTML, reply_markup=status_kb())
     except Exception:
         pass
-    await c.answer("Обновлено")
+    await c.answer(tr("Обновлено"))
 
 
 service_router = Router()
@@ -557,16 +573,16 @@ async def unhandled(m: Message):
 
 async def setup_bot_profile(bot: Bot):
     try:
-        await bot.set_my_commands([BotCommand(command="start", description="Меню"), BotCommand(command="myid", description="Мой Telegram ID")],
+        await bot.set_my_commands([BotCommand(command="start", description=tr("Меню")), BotCommand(command="myid", description=tr("Мой Telegram ID"))],
                                   scope=BotCommandScopeAllPrivateChats())
         for uid in store.admin_ids(settings.admin_ids):
             with suppress(TelegramBadRequest):
                 await bot.set_my_commands(control.commands_for(uid), scope=BotCommandScopeChat(chat_id=uid))
         await bot.delete_my_commands(scope=BotCommandScopeAllGroupChats())
         if settings.webapp_url:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=userbot.app_url())))
-        await bot.set_my_short_description(SHORT_DESCRIPTION)
-        await bot.set_my_description(DESCRIPTION)
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text=tr("Приложение"), web_app=WebAppInfo(url=userbot.app_url())))
+        await bot.set_my_short_description(short_description())
+        await bot.set_my_description(description())
     except Exception as e:
         logging.warning("Не удалось обновить профиль бота: %s", e)
 
@@ -676,6 +692,7 @@ async def main():
     handlers = [logging.StreamHandler(), RotatingFileHandler(control.LOG, maxBytes=5_000_000, backupCount=control.LOG_BACKUPS, encoding="utf-8")]
     for handler in handlers:
         handler.setFormatter(OneLineFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        handler.addFilter(i18n.LogLanguage())
     logging.basicConfig(level=logging.INFO, handlers=handlers)
     quiet_loggers()
     bot = make_bot()
@@ -691,6 +708,7 @@ async def serve(bot: Bot):
         logging.warning("ADMIN_IDS пуст: напишите боту /myid и впишите ID в .env. / "
                         "ADMIN_IDS is empty: send /myid to the bot and put the ID into .env.")
     store = Store(settings.db_path)
+    i18n.use(store.get_state(i18n.KEY))
     users_store = Users(store.db)
     userbot.setup(users_store, lambda: store.admin_ids(settings.admin_ids))
     avito = Avito()
@@ -718,6 +736,7 @@ async def serve(bot: Bot):
     dp.message.outer_middleware(flood)
     dp.callback_query.outer_middleware(flood)
     adminapi.hooks.update(status=status_text, market_status=market_status, refresh_prices=start_price_refresh, health=health_now)
+    control.ctx.language_changed = lambda: control.spawn(setup_bot_profile(bot))
     dp.include_router(control.router)
     dp.include_router(router)
     dp.include_router(control.public_router)

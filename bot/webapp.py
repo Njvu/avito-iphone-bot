@@ -10,11 +10,12 @@ from pathlib import Path
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 from aiohttp import web
 
-from bot import admin_ops, admin_search, adminapi, control, userbot
+from bot import admin_ops, admin_search, adminapi, control, i18n, userbot
 from bot.clean import visible
 from bot.config import settings
+from bot.i18n import shown, tr
 from bot.market import Market
-from bot.matching import CITIES, DROP_DEPTHS, MAX_WORDS, TOO_MANY_WORDS, Filters, clean_words
+from bot.matching import CITIES, DROP_DEPTHS, MAX_WORDS, TOO_MANY_WORDS, Filters, city_name, clean_words
 from bot.models import ALL_MODELS
 
 log = logging.getLogger(__name__)
@@ -41,7 +42,10 @@ PAGE_HEADERS = {"Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-
 ADMIN_SECTIONS = (admin_ops, admin_search)
 SECTION_SCRIPTS = tuple(f"admin-{m.__name__.rsplit('_', 1)[1]}.js" for m in ADMIN_SECTIONS)
 PUBLIC_FILES = {"/": "index.html", **{f"/{name}": name for name in
-                ("app.js", "telegram-web-app.js", "app.css", "logo.webp", "space.jpg", *SECTION_SCRIPTS)}}
+                ("app.js", "i18n.js", "telegram-web-app.js", "app.css", "logo.webp", "space.jpg", *SECTION_SCRIPTS)}}
+
+
+PAGE_TEXT = re.compile(r'(>|aria-label=")([^<>"]*[а-яё][^<>"]*)(<|")', re.I)
 
 
 def version() -> str:
@@ -50,15 +54,16 @@ def version() -> str:
 
 def render_index(mark: str) -> str:
     text = (ROOT / "index.html").read_text(encoding="utf-8")
-    for name in ("app.css", "app.js", "telegram-web-app.js", "logo.webp", *SECTION_SCRIPTS):
+    for name in ("app.css", "app.js", "i18n.js", "telegram-web-app.js", "logo.webp", *SECTION_SCRIPTS):
         text = text.replace(f'"{name}"', f'"{name}?v={mark}"')
-    return text
+    text = text.replace('<html lang="ru">', f'<html lang="{i18n.current}">')
+    return PAGE_TEXT.sub(lambda m: m[1] + tr(m[2]) + m[3], text)
 
 
 def index_html() -> str:
     moment = time.monotonic()
     if moment - index_cache["checked"] >= INDEX_CHECK:
-        mark = version()
+        mark = f"{version()}{i18n.current}"
         if mark != index_cache["mark"]:
             index_cache["text"], index_cache["mark"] = render_index(mark), mark
         index_cache["checked"] = moment
@@ -73,13 +78,13 @@ def money_value(value, allow_none: bool = True, title: str = "") -> int | None:
     if value in (None, "") and allow_none:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_MONEY:
-        raise Invalid(f"Проверьте {title}: целое число до 10 000 000 ₽" if title else "Проверьте сумму")
+        raise Invalid(tr("Проверьте {0}: целое число до 10 000 000 ₽", title) if title else tr("Проверьте сумму"))
     return value
 
 
 def text_value(value, limit: int) -> str:
     if not isinstance(value, str):
-        raise Invalid("Проверьте текст")
+        raise Invalid(tr("Проверьте текст"))
     return visible(value).strip()[:limit].strip()
 
 
@@ -114,7 +119,7 @@ def plain(value) -> bool:
 
 def subset(values, allowed, title: str) -> frozenset:
     if not isinstance(values, list) or not all(map(plain, values)) or not set(values) <= set(allowed):
-        raise Invalid(f"Проверьте: {title}")
+        raise Invalid(tr("Проверьте: {0}", title))
     return frozenset(values)
 
 
@@ -126,37 +131,37 @@ def words_value(raw) -> tuple[str, ...]:
     if raw is None:
         return ()
     if isinstance(raw, list) and len(raw) > MAX_WORDS:
-        raise Invalid(TOO_MANY_WORDS)
+        raise Invalid(shown(TOO_MANY_WORDS))
     if not isinstance(raw, (str, list)):
-        raise Invalid("Неверное значение")
+        raise Invalid(tr("Неверное значение"))
     try:
         return clean_words(raw)
     except ValueError as e:
-        raise Invalid(str(e)) from None
+        raise Invalid(shown(e)) from None
 
 
 def filters_value(data) -> Filters:
     if not isinstance(data, dict):
-        raise Invalid("Нет настроек поиска")
-    cities = subset(data.get("cities", []), CITIES, "города")
+        raise Invalid(tr("Нет настроек поиска"))
+    cities = subset(data.get("cities", []), CITIES, tr("города"))
     if not cities:
-        raise Invalid("Выберите хотя бы один город")
-    low, high = money_value(data.get("price_min"), title="цену от"), money_value(data.get("price_max"), title="цену до")
+        raise Invalid(tr("Выберите хотя бы один город"))
+    low, high = money_value(data.get("price_min"), title=tr("цену от")), money_value(data.get("price_max"), title=tr("цену до"))
     if low is not None and high is not None and low > high:
-        raise Invalid("Цена «от» больше цены «до»")
+        raise Invalid(tr("Цена «от» больше цены «до»"))
     percent = data.get("profit_pct")
     if percent is not None and (not isinstance(percent, int) or not 1 <= percent <= 90):
-        raise Invalid("Выгода: целый процент от 1 до 90")
+        raise Invalid(tr("Выгода: целый процент от 1 до 90"))
     flags = {key: data.get(key, getattr(DEFAULTS, key)) for key in FLAGS}
     if any(not isinstance(value, bool) for value in flags.values()):
-        raise Invalid("Неверное значение")
+        raise Invalid(tr("Неверное значение"))
     depth = data.get("drop_depth", DEFAULTS.drop_depth)
     if not isinstance(depth, int) or isinstance(depth, bool) or depth not in DROP_DEPTHS:
-        raise Invalid("Неверное значение")
+        raise Invalid(tr("Неверное значение"))
     flags["drops_only"] = flags["drops_only"] and flags["price_drops"]
-    return Filters(cities=cities, models=subset(data.get("models", []), ALL_MODELS, "модели"),
-                   storages=subset(data.get("storages", []), userbot.STORAGES, "память"), price_min=low, price_max=high,
-                   profit_rub=money_value(data.get("profit_rub"), title="выгоду в ₽"), profit_pct=percent,
+    return Filters(cities=cities, models=subset(data.get("models", []), ALL_MODELS, tr("модели")),
+                   storages=subset(data.get("storages", []), userbot.STORAGES, tr("память")), price_min=low, price_max=high,
+                   profit_rub=money_value(data.get("profit_rub"), title=tr("выгоду в ₽")), profit_pct=percent,
                    exclude_words=words_value(data.get("exclude_words")), drop_depth=depth, **flags)
 
 
@@ -177,14 +182,14 @@ def me_view(uid: int, name: str = "", local: bool = False) -> dict:
     counts = userbot.users.counts_for(uid)
     quiet = {"from": row["quiet_from"], "to": row["quiet_to"]} if row["quiet_from"] is not None else None
     return {"id": uid, "name": row["name"], "access": access,
-            "closed_text": "" if access else NO_OWNER if local else re.sub(r"<[^>]+>", "", userbot.closed_text(uid)),
+            "closed_text": "" if access else tr(NO_OWNER) if local else re.sub(r"<[^>]+>", "", userbot.closed_text(uid)),
             "paused": bool(row["paused"]), "ttl": row["ttl"], "quiet": quiet, "today": counts["today"], "total": counts["total"],
             "admin": access, "owner": control.is_owner(uid), "local": local}
 
 
 def options_view() -> dict:
-    return {"cities": [{"key": k, "title": v} for k, v in CITIES.items()], "models": ALL_MODELS, "storages": list(userbot.STORAGES),
-            "ttl": [{"minutes": k, "title": v} for k, v in userbot.TTL_TITLES.items()]}
+    return {"cities": [{"key": k, "title": city_name(v)} for k, v in CITIES.items()], "models": ALL_MODELS, "storages": list(userbot.STORAGES),
+            "ttl": [{"minutes": k, "title": tr(v)} for k, v in userbot.TTL_TITLES.items()]}
 
 
 def searches_view(uid: int) -> dict:
@@ -218,6 +223,7 @@ class WebApp:
         get("/api/market", self.market_report)
         get("/api/admin/overview", self.admin_overview)
         post("/api/admin/pause", self.admin_pause)
+        post("/api/admin/language", self.admin_language)
         get("/api/admin/autodelete", self.admin_autodelete)
         post("/api/admin/autodelete", self.admin_autodelete_set)
         for section in ADMIN_SECTIONS:
@@ -228,7 +234,7 @@ class WebApp:
         if local_request(request):
             uid = min(settings.admin_ids, default=0)
             row = userbot.users.get(uid)
-            return uid, row["name"] if row else "Владелец", row["username"] if row else ""
+            return uid, row["name"] if row else tr("Владелец"), row["username"] if row else ""
         try:
             data = safe_parse_webapp_init_data(self.bot.token, request.headers.get("Authorization", "").removeprefix("tma "))
         except Exception:
@@ -251,14 +257,14 @@ class WebApp:
             return await handler(request)
         person = self.person(request)
         if person is None:
-            return web.json_response({"error": "Откройте приложение заново из Telegram"}, status=401)
+            return web.json_response({"error": tr("Откройте приложение заново из Telegram")}, status=401)
         uid, name, username = person
         if self.crowded(request, uid):
-            return web.json_response({"error": TOO_MANY_TEXT}, status=429)
+            return web.json_response({"error": tr(TOO_MANY_TEXT)}, status=429)
         if userbot.has_access(uid):
             userbot.users.touch(uid, name, username)
         elif request.path != "/api/me":
-            return web.json_response({"error": "Доступ закрыт"}, status=403)
+            return web.json_response({"error": tr("Доступ закрыт")}, status=403)
         request["uid"], request["name"] = uid, name
         try:
             response = await handler(request)
@@ -271,10 +277,10 @@ class WebApp:
         except web.HTTPException:
             raise
         except (RecursionError, UnicodeError):
-            return web.json_response({"error": "Неверный запрос"}, status=400)
+            return web.json_response({"error": tr("Неверный запрос")}, status=400)
         except Exception:
             log.exception("Ошибка приложения: %s %s", request.method, request.path)
-            return web.json_response({"error": "Что-то пошло не так, попробуйте ещё раз"}, status=500)
+            return web.json_response({"error": tr("Что-то пошло не так, попробуйте ещё раз")}, status=500)
 
     async def file(self, request: web.Request) -> web.StreamResponse:
         if request.path == "/":
@@ -295,14 +301,14 @@ class WebApp:
         f = filters_value(data.get("filters"))
         found = userbot.users.searches(uid)
         if len(found) >= MAX_SEARCHES:
-            raise Invalid(f"Поисков может быть не больше {MAX_SEARCHES}")
-        name = text_value(data.get("name", ""), NAME_LEN) or f"Поиск {len(found) + 1}"
+            raise Invalid(tr("Поисков может быть не больше {0}", MAX_SEARCHES))
+        name = text_value(data.get("name", ""), NAME_LEN) or tr("Поиск {0}", len(found) + 1)
         return web.json_response({"id": userbot.users.add_search(uid, name, f)})
 
     async def search_edit(self, request):
         data = await self.body(request)
         f = filters_value(data.get("filters"))
-        name = text_value(data.get("name", ""), NAME_LEN) or "Поиск"
+        name = text_value(data.get("name", ""), NAME_LEN) or tr("Поиск")
         return self.done(userbot.users.update_search(request["uid"], int(request.match_info["id"]), name, f))
 
     async def admin_overview(self, request):
@@ -311,24 +317,34 @@ class WebApp:
     async def admin_pause(self, request):
         paused = (await self.body(request)).get("paused")
         if not isinstance(paused, bool):
-            raise Invalid("Неверный запрос")
+            raise Invalid(tr("Неверный запрос"))
         adminapi.set_paused(paused, request["uid"])
         return web.json_response(adminapi.overview(request["uid"], datetime.now()))
+
+    async def admin_language(self, request):
+        code = (await self.body(request)).get("language")
+        if not control.is_owner(request["uid"]):
+            raise adminapi.Denied(tr("Только для владельцев из ADMIN_IDS"))
+        if not isinstance(code, str) or code not in i18n.LANGS:
+            raise Invalid(tr("Неверное значение"))
+        control.set_language(code)
+        index_cache["checked"] = float("-inf")
+        return self.done()
 
     @staticmethod
     async def body(request: web.Request) -> dict:
         try:
             data = await adminapi.read_json(request)
         except (ValueError, RecursionError) as e:
-            raise Invalid("Неверный запрос") from e
+            raise Invalid(tr("Неверный запрос")) from e
         if not isinstance(data, dict):
-            raise Invalid("Неверный запрос")
+            raise Invalid(tr("Неверный запрос"))
         return data
 
     @staticmethod
     def done(ok: bool = True) -> web.Response:
         if not ok:
-            raise web.HTTPNotFound(text='{"error":"Не найдено"}', content_type="application/json")
+            raise web.HTTPNotFound(text=json.dumps({"error": tr("Не найдено")}, ensure_ascii=False), content_type="application/json")
         return web.json_response({"ok": True})
 
     async def options(self, request):
@@ -355,7 +371,7 @@ class WebApp:
     async def ttl(self, request):
         minutes = (await self.body(request)).get("minutes")
         if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes not in userbot.TTL_TITLES:
-            raise Invalid("Проверьте срок")
+            raise Invalid(tr("Проверьте срок"))
         userbot.users.set_ttl(request["uid"], minutes)
         return self.done()
 
@@ -366,13 +382,13 @@ class WebApp:
             userbot.users.set_quiet(request["uid"], None, None)
             return self.done()
         if not all(isinstance(x, int) and 0 <= x <= 23 for x in (start, end)) or start == end:
-            raise Invalid("Проверьте часы")
+            raise Invalid(tr("Проверьте часы"))
         userbot.users.set_quiet(request["uid"], start, end)
         return self.done()
 
     async def blocked(self, request):
         items = userbot.users.blocked_sellers(request["uid"])
-        return web.json_response({"items": [{"index": i, "title": title or "Без имени"} for i, (_, title) in enumerate(items)]})
+        return web.json_response({"items": [{"index": i, "title": title or tr("Без имени")} for i, (_, title) in enumerate(items)]})
 
     async def unblock(self, request):
         items, index = userbot.users.blocked_sellers(request["uid"]), int(request.match_info["index"])
@@ -384,7 +400,7 @@ class WebApp:
         model, raw = request.query.get("model", ""), request.query.get("storage", "0")
         city = request.query.get("city") or next(iter(CITIES))
         if model not in ALL_MODELS or not (raw.isascii() and raw.isdigit()) or int(raw) not in (0, *userbot.STORAGES) or city not in CITIES:
-            raise Invalid("Проверьте модель, память и город")
+            raise Invalid(tr("Проверьте модель, память и город"))
         return web.json_response(self.market.report(model, int(raw), city, datetime.now()))
 
     async def admin_autodelete(self, request):

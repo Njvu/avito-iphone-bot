@@ -12,9 +12,10 @@ from bot.avito import download_photos
 from bot.config import settings
 from bot.damage import ASK_SELLER, PROBLEMS, DamageResult, confirmed, inspect_damage
 from bot.evaluation import eval_condition
+from bot.i18n import shown, tr
 from bot.matching import SUSPICIOUS_RATIO, Filters, Offer, chosen, city_of, storage_text, view_of, wants, why_not
 from bot.models import detect_phone
-from bot.monitor import OLD_POST_SEC, RECHECK_DELAYS, fmt_storage, is_shop_text, published_text, raised_age, seller_key
+from bot.monitor import OLD_POST_SEC, RECHECK_DELAYS, fmt_storage, is_shop_text, place_of, published_text, raised_age, seller_key
 from bot.parser import MAX_USER_AGE_HOURS, Card, age_at, earliest, is_closed, listing_born, parse_age, parse_item, too_old
 from bot.userbot import post_markup
 
@@ -43,8 +44,8 @@ def rub(n: int | float) -> str:
 
 def market_line(price: int, median: int) -> str:
     gap = (price - median) * 100 / median
-    verdict = "На уровне" if abs(gap) < 1 else f"На {round(abs(gap))}% {'ниже' if gap < 0 else 'выше'}"
-    return f"📊 {verdict} средней цены рынка ({rub(median)} ₽)"
+    verdict = tr("На уровне") if abs(gap) < 1 else tr("На {0}% {1}", round(abs(gap)), tr("ниже") if gap < 0 else tr("выше"))
+    return tr("📊 {0} средней цены рынка ({1} ₽)", verdict, rub(median))
 
 
 def caption_damage(text: str, condition: str) -> DamageResult:
@@ -79,7 +80,7 @@ def by_view(make: Callable[[Filters, int | None], str]) -> Callable[..., str]:
 
 
 def drop_line(old: int, price: int) -> str:
-    return f"📉 Цена снижена с {rub(old)} до {rub(price)} ₽ (−{rub(old - price)} ₽)"
+    return tr("📉 Цена снижена с {0} до {1} ₽ (−{2} ₽)", rub(old), rub(price), rub(old - price))
 
 
 def user_caption(monitor, card, region: str, phone, market: dict | None, dmg, condition: str, seller: str,
@@ -90,48 +91,47 @@ def user_caption(monitor, card, region: str, phone, market: dict | None, dmg, co
     when = published_text(card.published) if card.published else posted or card.date
     if dropped_from and dropped_from > card.price:
         lines.append(drop_line(dropped_from, card.price))
-        lines.append(f"🕰 <b>Старое объявление</b> — опубликовано {e(when or 'давно')}")
+        lines.append(tr("🕰 <b>Старое объявление</b> — опубликовано {0}", e(shown(when) or tr("давно"))))
     elif was and was > card.price:
         lines.append(drop_line(was, card.price))
     elif monitor.post_delay(card, coarse=False) > OLD_POST_SEC:
-        lines.append(f"🕰 <b>Старое объявление</b> — опубликовано {e(when or 'давно')}")
+        lines.append(tr("🕰 <b>Старое объявление</b> — опубликовано {0}", e(shown(when) or tr("давно"))))
     elif raised := raised_age(card):
-        lines.append(f"🕰 <b>Поднято</b> — объявлению {raised}")
+        lines.append(tr("🕰 <b>Поднято</b> — объявлению {0}", raised))
     if market:
-        lines.append("🔥 <b>НИЖЕ РЫНКА</b>" if card.price < market["min"] else "✅ <b>В РЫНКЕ</b>")
-    lines.append(f"📱 <b>iPhone {e(phone.model)} · {fmt_storage(phone.storage_gb)}</b>" + (" · только eSIM" if esim else ""))
+        lines.append(tr("🔥 <b>НИЖЕ РЫНКА</b>") if card.price < market["min"] else tr("✅ <b>В РЫНКЕ</b>"))
+    lines.append(f"📱 <b>iPhone {e(phone.model)} · {fmt_storage(phone.storage_gb)}</b>" + (tr(" · только eSIM") if esim else ""))
     lines.append(f"💰 <b>{rub(card.price)} ₽</b>")
     median = market.get("median") if market else None
     if view.compare_market and median:
         lines.append(market_line(card.price, median))
     if market:
-        used = f", по «{e(market['condition'])}»" if market.get("condition") != market.get("wanted") else ""
-        lines.append(f"🧮 Оценка Авито: {rub(market['min'])} – {rub(market['max'])} ₽{used}")
-    state = [f"✨ {e(condition)}"] if condition else []
+        used = tr(", по «{0}»", e(shown(market['condition']))) if market.get("condition") != market.get("wanted") else ""
+        lines.append(tr("🧮 Оценка Авито: {0} – {1} ₽{2}", rub(market['min']), rub(market['max']), used))
+    state = [f"✨ {e(shown(condition))}"] if condition else []
     if dmg.battery:
         state.append(f"🔋 {dmg.battery}%")
-    known = [x for x, ok in (("Face ID", dmg.faceid_ok), ("iCloud чистый", dmg.icloud_ok)) if ok]
+    known = [x for x, ok in (("Face ID", dmg.faceid_ok), (tr("iCloud чистый"), dmg.icloud_ok)) if ok]
     if known:
         state.append("✅ " + ", ".join(known))
     lines.append("")
     if state:
         lines.append(" · ".join(state))
-    lines += [f"⚠️ {e(w)}" for w in dmg.warnings if not w.startswith(ASK_SELLER)]
+    lines += [f"⚠️ {e(shown(w))}" for w in dmg.warnings if not w.startswith(ASK_SELLER)]
     unknown = [x for x, ok in (("Face ID", dmg.faceid_ok), ("iCloud", dmg.icloud_ok)) if not ok]
     if unknown:
-        lines.append(f"❔ Не указано: {', '.join(unknown)} — уточните у продавца")
+        lines.append(tr("❔ Не указано: {0} — уточните у продавца", ', '.join(unknown)))
     quote = " ".join(description.split()) if view.send_description else ""
     if quote:
         lines.append("📝 <i>«" + e(quote[:QUOTE_LEN] + "…" if len(quote) > QUOTE_LEN else quote) + "»</i>")
-    place = region if not card.location or region.lower() in card.location.lower() else f"{region}, {card.location}"
-    who = "компания" if company else "частное лицо"
-    lines += ["", f"📍 {e(place)} · {who}" + (f" ({e(seller)})" if seller and view.show_seller else "")]
+    who = tr("компания") if company else tr("частное лицо")
+    lines += ["", f"📍 {e(place_of(card, region))} · {who}" + (f" ({e(seller)})" if seller and view.show_seller else "")]
     if when:
-        lines.append(f"🕒 {e(when)}")
+        lines.append(f"🕒 {e(shown(when))}")
     if view.mark_suspicious and median and card.price * SUSPICIOUS_RATIO <= median:
-        lines.append(SUSPICIOUS_NOTE)
+        lines.append(tr(SUSPICIOUS_NOTE))
     if card.url.startswith("https://"):
-        lines.append(f'🔗 <a href="{e(card.url)}">Объявление на Авито</a>')
+        lines.append(tr('🔗 <a href="{0}">Объявление на Авито</a>', e(card.url)))
     return "\n".join(line for i, line in enumerate(lines) if line or (i and lines[i - 1]))
 
 

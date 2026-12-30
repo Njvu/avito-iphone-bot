@@ -4,8 +4,9 @@ from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from urllib.parse import urlsplit
 
-from bot.config import CITY, settings
+from bot.config import CITY, CITY_NAME, settings
 from bot.damage import DEFAULT_ALLOWED, DamageResult, inspect_damage
+from bot.i18n import english, tr
 from bot.models import esim_only
 from bot.text import normalize
 
@@ -30,13 +31,25 @@ def city_of(url: str) -> str:
     return parts[1] if len(parts) > 2 else ""
 
 
+def city_name(name: str) -> str:
+    title = tr(name)
+    if not english() or title != name:
+        return title
+    slug = next((key for key, value in (*ALL_CITIES.items(), (CITY, CITY_NAME)) if value == name), "")
+    return slug.replace("_", " ").replace("-", " ").title() or name
+
+
 def joined(items) -> str:
     items = list(items)
-    return f"{', '.join(items[:-1])} и {items[-1]}" if len(items) > 1 else "".join(items)
+    return tr("{0} и {1}", ", ".join(items[:-1]), items[-1]) if len(items) > 1 else "".join(items)
+
+
+def all_cities() -> str:
+    return joined(city_name(name) for name in CITIES.values())
 
 
 def all_cities_in() -> str:
-    return "в " + joined(LOCATIVE[key] for key in CITIES)
+    return "in " + all_cities() if english() else "в " + joined(LOCATIVE[key] for key in CITIES)
 
 
 def clean_words(raw) -> tuple[str, ...]:
@@ -140,7 +153,7 @@ def rub(n: int) -> str:
 
 
 def storage_text(gb: int) -> str:
-    return f"{gb // 1024} ТБ" if gb >= 1024 else f"{gb} ГБ"
+    return tr("{0} ТБ", gb // 1024) if gb >= 1024 else tr("{0} ГБ", gb)
 
 
 def suspicious(offer: Offer) -> bool:

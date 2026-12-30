@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, FSInputFile, InaccessibleMessage, Inlin
 
 from bot import autodelete, control
 from bot.config import settings
+from bot.i18n import tr
 from bot.users import SERVICE_KEEP, Users
 
 log = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ DELETE_BATCH = 100
 SELLER_TITLE = 60
 APP_LOCAL = "http://127.0.0.1:8090"
 WELCOME = "Города, модели и цены настраиваются в приложении.\nНаходки будут приходить сюда, в чат."
-WELCOME_LOCAL = f"\n\nПриложение открывается на том компьютере, где запущен бот: <code>{APP_LOCAL}</code>"
+WELCOME_LOCAL = "\n\nПриложение открывается на том компьютере, где запущен бот: <code>{0}</code>"
 CLOSED = ("Это личный бот, доступа к нему у вас нет.\nВаш ID: <code>{uid}</code>\n\n"
           "Если бот ваш, впишите этот ID в строку ADMIN_IDS файла .env и перезапустите бота.")
 
@@ -51,7 +52,7 @@ def has_access(uid: int) -> bool:
 
 
 def closed_text(uid: int) -> str:
-    return CLOSED.format(uid=uid)
+    return tr(CLOSED).format(uid=uid)
 
 
 def app_url() -> str:
@@ -59,8 +60,8 @@ def app_url() -> str:
     return f"{settings.webapp_url}?v={int(newest)}"
 
 
-def app_button(text: str = "📱 Открыть приложение") -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=app_url()))
+def app_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=tr("📱 Открыть приложение"), web_app=WebAppInfo(url=app_url()))
 
 
 def app_markup() -> InlineKeyboardMarkup | None:
@@ -68,15 +69,15 @@ def app_markup() -> InlineKeyboardMarkup | None:
 
 
 def welcome_text() -> str:
-    return WELCOME if settings.webapp_url else WELCOME + WELCOME_LOCAL
+    return tr(WELCOME) if settings.webapp_url else tr(WELCOME) + tr(WELCOME_LOCAL, APP_LOCAL)
 
 
 def post_markup(card_id: str, url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔗 Открыть на Авито", url=url)],
-        [InlineKeyboardButton(text="🚫 Продавец", callback_data=f"ub:{card_id}"),
-         InlineKeyboardButton(text="👎 Не то", callback_data=f"un:{card_id}"),
-         InlineKeyboardButton(text="⏸ Пауза", callback_data="up:")],
+        [InlineKeyboardButton(text=tr("🔗 Открыть на Авито"), url=url)],
+        [InlineKeyboardButton(text=tr("🚫 Продавец"), callback_data=f"ub:{card_id}"),
+         InlineKeyboardButton(text=tr("👎 Не то"), callback_data=f"un:{card_id}"),
+         InlineKeyboardButton(text=tr("⏸ Пауза"), callback_data="up:")],
     ])
 
 
@@ -142,15 +143,16 @@ async def cmd_closed(m: Message):
 async def cb_block_seller(c: CallbackQuery):
     uid = c.from_user.id
     if not has_access(uid):
-        return await c.answer("Нет доступа", show_alert=True)
+        return await c.answer(tr("Нет доступа"), show_alert=True)
     card_id = c.data[3:]
     seller, title = (users.offer_seller(card_id) if CARD_ID.fullmatch(card_id) else None) or ("", "")
     if not seller:
-        return await c.answer("Не удалось определить продавца", show_alert=True)
+        return await c.answer(tr("Не удалось определить продавца"), show_alert=True)
     users.block_seller(uid, seller, title)
     name = title if len(title) <= SELLER_TITLE else title[:SELLER_TITLE - 1].rstrip() + "…"
-    await c.answer(f"🚫 Продавец «{name or 'без имени'}» заблокирован, его объявления убраны и больше не придут. "
-                   "Список в приложении, во вкладке «Ещё».", show_alert=True)
+    await c.answer(tr("🚫 Продавец «{0}» заблокирован, его объявления убраны и больше не придут. Список в приложении, "
+                      "во вкладке «Ещё».",
+                      name or tr("без имени")), show_alert=True)
     posts = users.seller_posts(uid, seller)
     message = c.message
     if message and not isinstance(message, InaccessibleMessage) and message.message_id not in {mid for _, mid in posts}:
@@ -177,7 +179,7 @@ async def cb_not_that(c: CallbackQuery):
     if not CARD_ID.fullmatch(card_id) or c.from_user.id not in users.delivered(card_id):
         return await c.answer()
     users.mark_retracted(card_id, c.from_user.id)
-    await c.answer("Убрал")
+    await c.answer(tr("Убрал"))
     if c.message and not isinstance(c.message, InaccessibleMessage):
         with suppress(TelegramBadRequest):
             await c.message.delete()
@@ -188,13 +190,13 @@ async def cb_pause(c: CallbackQuery):
     uid = c.from_user.id
     row = users.get(uid)
     if not has_access(uid) or not row:
-        return await c.answer("Нет доступа", show_alert=True)
+        return await c.answer(tr("Нет доступа"), show_alert=True)
     paused = not bool(row["paused"])
     users.set_paused(uid, paused)
-    await c.answer("⏸ Рассылка на паузе. Продолжить можно в приложении или этой же кнопкой." if paused
-                   else "▶️ Рассылка снова идёт.", show_alert=True)
+    await c.answer(tr("⏸ Рассылка на паузе. Продолжить можно в приложении или этой же кнопкой.") if paused
+                   else tr("▶️ Рассылка снова идёт."), show_alert=True)
 
 
 def users_line() -> str:
     getting = len(users.recipients(admins()))
-    return f"👥 Находки в личку получают: {getting}"
+    return tr("👥 Находки в личку получают: {0}", getting)

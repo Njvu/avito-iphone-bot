@@ -14,6 +14,8 @@ from aiohttp import web
 from playwright.async_api import Error as BrowserError
 
 from bot.avito import Avito
+from bot.i18n import english, tr
+from bot.lang_en import REMOTE_PAGE
 from bot.proxies import own_proxies
 
 log = logging.getLogger(__name__)
@@ -159,6 +161,13 @@ def inline_hash(page: str, tag: str) -> str:
     return f"'sha256-{base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()}'"
 
 
+def in_language(page: str) -> str:
+    if english():
+        for source, target in REMOTE_PAGE.items():
+            page = page.replace(source, target)
+    return page
+
+
 def policy(page: str, host: str = "") -> str:
     sockets = f" ws://{host} wss://{host}" if host else ""
     script = f"script-src {inline_hash(page, 'script')}; img-src blob:; connect-src 'self'{sockets}; " if "<script>" in page else ""
@@ -175,8 +184,6 @@ RENEW_DONE = "IP сменён, страница обновлена"
 UNBLOCKED = "IP был заблокирован Авито — сменила его, страница открыта."
 STILL_BLOCKED = "IP заблокирован Авито, новый тоже — нажмите «Новый IP» на экране браузера."
 SAFE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
-PAGE_HEADERS = {**SAFE_HEADERS, "Content-Security-Policy": policy(PAGE)}
-BUSY_HEADERS = {**SAFE_HEADERS, "Content-Security-Policy": policy(BUSY_PAGE)}
 
 
 def coordinate(value) -> float:
@@ -284,22 +291,22 @@ class RemoteControl:
     async def new_ip(self) -> str:
         browser = self.avito
         if self.renew is None or not own_proxies().get(getattr(browser, "proxy", None) or ""):
-            return NO_RENEW
+            return tr(NO_RENEW)
         if self.renewing or time.monotonic() - self.renewed_at < RENEW_EVERY_SEC:
-            return RENEW_BUSY
+            return tr(RENEW_BUSY)
         if not await self.change_ip(browser):
-            return RENEW_FAILED
+            return tr(RENEW_FAILED)
         await browser.remote_reload()
-        return RENEW_DONE
+        return tr(RENEW_DONE)
 
     async def unblock(self, browser) -> str:
         for _ in range(UNBLOCK_TRIES):
             if self.renewing or not await self.change_ip(browser):
-                return STILL_BLOCKED
+                return tr(STILL_BLOCKED)
             await browser.remote_reload()
             if not await browser.ip_blocked():
-                return UNBLOCKED
-        return STILL_BLOCKED
+                return tr(UNBLOCKED)
+        return tr(STILL_BLOCKED)
 
     def links(self) -> list[str]:
         if not self.token or time.time() > self.expires:
@@ -337,7 +344,9 @@ class RemoteControl:
             raise web.HTTPNotFound()
         if self.client and now - self.seen < IDLE_SEC:
             log.warning("Страница капчи: ссылку открыли на втором устройстве, пока первое на связи — отказ")
-            raise web.HTTPConflict(text=BUSY_PAGE, content_type="text/html", headers=BUSY_HEADERS)
+            busy = in_language(BUSY_PAGE)
+            headers = {**SAFE_HEADERS, "Content-Security-Policy": policy(busy)}
+            raise web.HTTPConflict(text=busy, content_type="text/html", headers=headers)
         if self.client:
             log.info("Страница капчи: первое устройство молчит %s с, ссылку забрало новое", round(now - self.seen))
         self.client, self.seen = secrets.token_urlsafe(18), now
@@ -352,8 +361,9 @@ class RemoteControl:
 
     async def page(self, request: web.Request):
         session = self._check(request, first=True)
-        headers = {**SAFE_HEADERS, "Content-Security-Policy": policy(PAGE, request.host)}
-        resp = web.Response(text=PAGE, content_type="text/html", headers=headers)
+        text = in_language(PAGE)
+        headers = {**SAFE_HEADERS, "Content-Security-Policy": policy(text, request.host)}
+        resp = web.Response(text=text, content_type="text/html", headers=headers)
         if session:
             resp.set_cookie(COOKIE, session, path=f"/c/{request.match_info['token']}", httponly=True, samesite="Strict",
                             secure=self.secure(request))

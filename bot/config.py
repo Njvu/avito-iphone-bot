@@ -47,6 +47,7 @@ def _bool(name: str, default: bool) -> bool:
 @dataclass
 class Settings:
     bot_token: str = os.getenv("BOT_TOKEN", "")
+    language: str = "en" if os.getenv("BOT_LANGUAGE", "").strip().lower().startswith("en") else "ru"
     group_chat_id: int = _int("GROUP_CHAT_ID", 0)
     admin_ids: set[int] = field(default_factory=lambda: {
         int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x

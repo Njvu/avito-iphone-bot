@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from bot.config import settings
+from bot.i18n import tr
 from bot.monitor import BROWSER_PAUSE_KEY
 
 log = logging.getLogger(__name__)
@@ -75,8 +76,8 @@ def problem_text(status: dict) -> str:
     block, check = status.get("last_block"), status.get("last_check")
     if block and (check is None or block > check):
         reason = status.get("block_reason")
-        return f"Последний блок Авито: {block:%H:%M}" + (f" — {reason}" if reason else "")
-    return f"Последняя ошибка: {status.get('last_error') or 'нет'}"
+        return tr("Последний блок Авито: {0:%H:%M}", block) + (f" — {reason}" if reason else "")
+    return tr("Последняя ошибка: {0}", status.get('last_error') or tr("нет"))
 
 
 def late_after() -> timedelta:
@@ -86,17 +87,17 @@ def late_after() -> timedelta:
 def health(status: dict, now: datetime, paused: bool, browser_until: float | None,
            started: datetime) -> tuple[str, str]:
     if browser_until and browser_until > now.timestamp():
-        return "browser", f"🖥 Вход через браузер до {datetime.fromtimestamp(browser_until):%H:%M}"
+        return "browser", tr("🖥 Вход через браузер до {0:%H:%M}", datetime.fromtimestamp(browser_until))
     if paused:
-        return "paused", "⏸ На паузе"
+        return "paused", tr("⏸ На паузе")
     if captcha_waiting(status, now):
-        return "captcha", CAPTCHA_LINE
+        return "captcha", tr(CAPTCHA_LINE)
     if (status.get("pause_until") or 0) > now.timestamp():
-        return "blocked", f"⏳ Авито блокирует все IP, пауза до {datetime.fromtimestamp(status['pause_until']):%H:%M}"
+        return "blocked", tr("⏳ Авито блокирует все IP, пауза до {0:%H:%M}", datetime.fromtimestamp(status['pause_until']))
     since = status.get("last_check") or started
     if now - since > late_after():
-        return "late", f"⚠️ Нет проверок {int((now - since).total_seconds() // 60)} мин"
-    return "ok", "🟢 Мониторинг работает"
+        return "late", tr("⚠️ Нет проверок {0} мин", int((now - since).total_seconds() // 60))
+    return "ok", tr("🟢 Мониторинг работает")
 
 
 async def stop_within(job, name: str, seconds: float = SHUTDOWN_STEP_SEC) -> None:
@@ -195,8 +196,8 @@ class Watchdog:
         restored = self.restored
         self.alerted_at, self.restored = None, False
         self.store.set_state(ALERT_KEY, "")
-        await self.monitor.notify_admins("✅ После перезапуска мониторинг Авито снова работает." if restored
-                                         else "✅ Мониторинг Авито снова работает.")
+        await self.monitor.notify_admins(tr("✅ После перезапуска мониторинг Авито снова работает.") if restored
+                                         else tr("✅ Мониторинг Авито снова работает."))
 
     async def run(self):
         self.lag_task = asyncio.create_task(self.measure_lag())
@@ -228,14 +229,13 @@ class Watchdog:
         if stuck and self.restart is not None:
             log.error("Бот не проверял Авито больше %s мин — перезапускаю", 2 * settings.stale_minutes)
             self.mark_alert(now)
-            await self.monitor.notify_admins(f"🚨 Бот не проверял Авито больше {2 * settings.stale_minutes} мин — "
-                                             f"перезапускаюсь.\n{problem_text(status)}")
+            await self.monitor.notify_admins(tr("🚨 Бот не проверял Авито больше {0} мин — перезапускаюсь.\n{1}", 2 * settings.stale_minutes, problem_text(status)))
             await self.restart()
             return
         if stale and not self.alerted_at:
             self.mark_alert(now)
             await self.monitor.notify_admins(
-                f"🚨 Бот не проверял Авито больше {settings.stale_minutes} мин.\n{problem_text(status)}")
+                tr("🚨 Бот не проверял Авито больше {0} мин.\n{1}", settings.stale_minutes, problem_text(status)))
         else:
             await self.recover(status)
         if settings.healthcheck_url and not stale:
@@ -250,4 +250,4 @@ class Watchdog:
             state = await asyncio.to_thread(check_db, target)
             log.info("Копия базы: %s, проверка: %s", target, state)
             if state != "ok":
-                await self.monitor.notify_admins(f"🚨 База повреждена: {state[:200]}. Последние копии — data/backup.")
+                await self.monitor.notify_admins(tr("🚨 База повреждена: {0}. Последние копии — data/backup.", state[:200]))

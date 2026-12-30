@@ -7,6 +7,7 @@ from typing import Any
 from aiohttp import web
 
 from bot import autodelete, control
+from bot.i18n import tr
 from bot.monitor import BROWSER_PAUSE_KEY
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ class Denied(Exception):
 def owners(handler):
     async def checked(request: web.Request) -> web.StreamResponse:
         if not control.is_owner(uid_of(request)):
-            raise Denied("Только для владельцев из ADMIN_IDS")
+            raise Denied(tr("Только для владельцев из ADMIN_IDS"))
         return await handler(request)
     return checked
 
@@ -50,9 +51,9 @@ async def body(request: web.Request) -> dict:
     try:
         data = await read_json(request)
     except (ValueError, RecursionError) as e:
-        raise Rejected("Неверный запрос") from e
+        raise Rejected(tr("Неверный запрос")) from e
     if not isinstance(data, dict):
-        raise Rejected("Неверный запрос")
+        raise Rejected(tr("Неверный запрос"))
     return data
 
 
@@ -62,7 +63,7 @@ def reply(data: Any = None) -> web.Response:
 
 def whole(value, low: int, high: int, title: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise Rejected(f"{title}: от {low} до {high}")
+        raise Rejected(tr("{0}: от {1} до {2}", title, low, high))
     return value
 
 
@@ -85,12 +86,12 @@ def overview(uid: int, now: datetime) -> dict:
 
 
 def autodelete_view(uid: int) -> dict:
-    return {"hours": autodelete.hours_of(uid), "choices": [{"hours": hours, "title": title} for hours, title in autodelete.CHOICES.items()]}
+    return {"hours": autodelete.hours_of(uid), "choices": [{"hours": hours, "title": tr(title)} for hours, title in autodelete.CHOICES.items()]}
 
 
 def set_autodelete(uid: int, hours) -> dict:
     if isinstance(hours, bool) or not isinstance(hours, int) or hours not in autodelete.CHOICES:
-        raise Rejected("Проверьте срок")
+        raise Rejected(tr("Проверьте срок"))
     autodelete.set_hours(uid, hours)
     return {**autodelete_view(uid), "result": autodelete.result(hours)}
 
